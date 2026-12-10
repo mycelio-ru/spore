@@ -1,0 +1,101 @@
+[logging]
+level = "debug"
+
+[metrics]
+enabled = true
+
+[database]
+mode = "embedded"
+
+[runtime]
+module_dir = "./src"
+
+[[module]]
+name = "grabber"
+description = "Grabs frames from RTSP stream"
+entrypoint = "./grabber.js"
+
+[[module]]
+name = "classifier"
+description = "Detects objects on supplied frames"
+entrypoint = "./classifier.js"
+
+[[module]]
+name = "processor"
+description = "Handles detections"
+entrypoint = "./processor.js"
+
+[[module]]
+name = "recorder"
+description = "Draws detected objects and records frames to media server"
+entrypoint = "./recorder.js"
+
+[[channel]]
+id = "recorder"
+capacity = 1
+policy = "drop"
+
+[[channel]]
+id = "classifier"
+capacity = 1
+policy = "drop"
+
+[[channel]]
+id = "vehicle"
+capacity = 1
+policy = "drop"
+
+[[model]]
+id = "yolo"
+engine = "onnxruntime"
+path = "./model/yolo26n.onnx"
+
+[[model]]
+id = "fastreid"
+engine = "onnxruntime"
+path = "./model/fastreid.onnx"
+
+[[model]]
+id = "vehiclereid"
+engine = "onnxruntime"
+path = "./model/vehiclereid.onnx"
+
+[[model]]
+id = "paddleocr"
+engine = "onnxruntime"
+path = "./model/paddleocr.onnx"
+
+[[asset]]
+id = "migrations"
+path = "./asset/migrations"
+
+[[volume]]
+id = "vehicle"
+path = "./data/vehicle"
+
+[[instance]]
+id = "grabber"
+module = "grabber"
+[[instance.vars]]
+camera_uri = "${GRABBER_CAMERA_URI}"
+camera_username = "${GRABBER_CAMERA_USERNAME}"
+camera_password = "${GRABBER_CAMERA_PASSWORD}"
+
+[[instance]]
+id = "classifier"
+module = "classifier"
+[[instance.scheduler]]
+min = 0
+max = 2
+
+[[instance]]
+id = "processor"
+module = "processor"
+
+[[instance]]
+id = "recorder"
+module = "recorder"
+[[instance.vars]]
+media_server_uri = "${RECORDER_MEDIA_SERVER_URI}"
+media_server_username = "${RECORDER_MEDIA_SERVER_USERNAME}"
+media_server_password = "${RECORDER_MEDIA_SERVER_PASSWORD}"

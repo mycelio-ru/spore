@@ -1,0 +1,11 @@
+[package]
+name = "cli"
+version = { workspace = true }
+edition = { workspace = true }
+publish = false
+
+[dependencies]
+server = { path = "../server" }
+clap = { workspace = true }
+clap_complete = { workspace = true }
+anyhow = { workspace = true }

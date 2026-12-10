@@ -1,0 +1,70 @@
+import {PaddleOCR} from "./lib/ai/paddleocr"
+import {Yolo, Class} from "./lib/ai/yolo"
+import {BoundingBox} from "./lib/detection"
+import {Registry} from "./lib/vehicle/registry";
+import {LegalPlateDetection, VehicleDetection} from "./lib/vehicle/detection";
+
+let vehicleChannel = Channel.get("vehicle")
+
+let yolo = new Yolo()
+let paddleOCR = new PaddleOCR()
+
+let vehicleRegistry = new Registry(Database)
+
+let licensePlateMinConfidence = Instance.getVar("license_plate_min_confidence")
+let licensePlateTextMinConfidence = Instance.getVar("license_plate_text_min_confidence")
+
+/**
+ *
+ * @param {Image} image
+ * @returns {Generator<LegalPlateDetection, void, *>}
+ */
+function* resolvePlateDetections(image) {
+    for (let detection of yolo.detect(image).filter((d) => d.getClass() === Class.LicensePlate && d.getConfidence() >= licensePlateMinConfidence)) {
+        let plateImage = Canvas
+            .builder()
+            .setImage(image)
+            .build()
+            .addModifier(
+                new Canvas.CropModifier(
+                    detection.getX(),
+                    detection.getY(),
+                    detection.getWidth(),
+                    detection.getHeight(),
+                )
+            )
+            .commit()
+
+        for (let prediction of paddleOCR.predict(plateImage).filter((p) => p.getConfidence() >= licensePlateTextMinConfidence)) {
+            yield new LegalPlateDetection()
+                .setBoundingBox(
+                    new BoundingBox(
+                        prediction.getX(),
+                        prediction.getY(),
+                        prediction.getWidth(),
+                        prediction.getHeight()
+                    )
+                )
+                .setConfidence(prediction.getConfidence())
+                .setImage(plateImage)
+        }
+    }
+}
+
+while (Instance.isRunning()) {
+    /**
+     *
+     * @type {VehicleDetection}
+     */
+    let detection = await vehicleChannel.recv().getData()
+
+    detection.addChildren(resolvePlateDetections(detection.getImage()).toArray())
+
+    let suggestion = vehicleRegistry.getBestSuggestion(detection)
+
+    if (!!suggestion) {
+        vehicleRegistry.registerDetection(suggestion.getEntity().getId(), detection)
+
+        Volume.get("vehicle").write(`${suggestion.getEntity().getId()}/${UUID.generate()}`, detection.getImage())
+    }
+}
