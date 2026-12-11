@@ -14,6 +14,6 @@ while (Instance.isRunning()) {
         .setData(await grabber.grab())
         .build()
 
-    recorderChannel.send(message)
-    classifierChannel.send(message)
+    await recorderChannel.send(message)
+    await classifierChannel.send(message)
 }

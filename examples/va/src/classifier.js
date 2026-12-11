@@ -29,7 +29,7 @@ while (Instance.isRunning()) {
 
         switch (detection.getClass()) {
             case Class.Car:
-                vehicleChannel.send(
+                await vehicleChannel.send(
                     Message
                         .builder()
                         .setData(
