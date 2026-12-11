@@ -1,9 +1,12 @@
-use std::path::PathBuf;
 use anyhow::Context;
-use server::{server::Server, config::Config};
 use anyhow::Result;
+use server::{config::Config, server::Server};
+use std::path::PathBuf;
 
-pub fn run(config_path: PathBuf) -> Result<()> {
+pub async fn run(config_path: PathBuf) -> Result<()> {
     let config = Config::new(config_path).context("Failed to create configuration")?;
-    Server::new(config).start().context("Failed to start server")
+    Server::new(config)
+        .start()
+        .await
+        .context("Failed to run server")
 }

@@ -1,7 +1,7 @@
+use anyhow::Result;
 use clap::{Parser, Subcommand};
 use clap_complete::Shell;
 use std::path::PathBuf;
-use anyhow::Result;
 
 use crate::commands::completions;
 use crate::commands::serve;
@@ -10,7 +10,13 @@ use crate::commands::serve;
 #[command(name = "spore", about = "Spore", version)]
 pub struct Cli {
     /// Path to the configuration file
-    #[arg(short = 'c', long = "config", global = true, value_name = "FILE", default_value = "config.toml")]
+    #[arg(
+        short = 'c',
+        long = "config",
+        global = true,
+        value_name = "FILE",
+        default_value = "config.toml"
+    )]
     pub config: PathBuf,
 
     #[command(subcommand)]
@@ -24,12 +30,12 @@ pub enum Commands {
 }
 
 impl Cli {
-    pub fn run() -> Result<()> {
+    pub async fn run() -> Result<()> {
         let cli = <Self as Parser>::parse();
 
         match cli.command {
             Commands::Completions { shell } => completions::run(shell),
-            Commands::Serve {} => serve::run(cli.config),
+            Commands::Serve {} => serve::run(cli.config).await,
         }
     }
 }

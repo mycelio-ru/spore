@@ -1,0 +1,19 @@
+[logging]
+level = "info"
+
+[runtime]
+module_dir = "js"
+
+[[module]]
+name = "worker"
+entrypoint = "tasks/worker.js"
+
+[[instance]]
+id = "workers"
+module = "worker"
+[[instance.vars]]
+options = { expected = [17] }
+[[instance.scheduler]]
+min = 2
+max = 2
+restart = { policy = "never" }

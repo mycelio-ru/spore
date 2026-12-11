@@ -12,6 +12,10 @@
       <sourceFolder url="file://$MODULE_DIR$/crates/cli/tests" isTestSource="true" />
       <sourceFolder url="file://$MODULE_DIR$/crates/server/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/server/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/channel/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/channel/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/image/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/runtime/tests" isTestSource="true" />
       <excludeFolder url="file://$MODULE_DIR$/target" />
     </content>
     <orderEntry type="inheritedJdk" />

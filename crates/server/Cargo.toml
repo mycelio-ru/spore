@@ -5,6 +5,8 @@ edition = { workspace = true }
 publish = false
 
 [dependencies]
+tokio.workspace = true
+runtime = { path = "../runtime" }
 serde = { workspace = true }
 toml = { workspace = true}
 thiserror = { workspace = true }

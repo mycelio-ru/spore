@@ -1,0 +1,29 @@
+[logging]
+level = "info"
+
+[runtime]
+module_dir = "./src"
+
+[[module]]
+name = "ping"
+entrypoint = "ping.js"
+
+[[module]]
+name = "pong"
+entrypoint = "pong.js"
+
+[[instance]]
+id = "ping"
+module = "ping"
+
+[[instance]]
+id = "pong"
+module = "pong"
+
+[[channel]]
+id = "requests"
+capacity = 0
+
+[[channel]]
+id = "replies"
+capacity = 0

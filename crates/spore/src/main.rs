@@ -1,7 +1,7 @@
+use anyhow::Result;
 use cli::Cli;
-use anyhow::{Result};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    Cli::run()
+    Cli::run().await
 }

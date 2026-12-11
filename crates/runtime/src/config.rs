@@ -1,0 +1,145 @@
+use crate::instance::{InstanceGroup, Scale};
+use crate::module::Module;
+use crate::scheduler::RestartConfig;
+use anyhow::{Result, bail, ensure};
+use channel::Buffer;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Default, Deserialize)]
+struct RuntimeSettings {
+    #[serde(default)]
+    module_dir: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct GroupConfig {
+    id: String,
+    module: String,
+    #[serde(default)]
+    vars: Vec<toml::Table>,
+    #[serde(default)]
+    scheduler: Vec<SchedulerConfig>,
+}
+
+#[derive(Default, Deserialize)]
+struct SchedulerConfig {
+    #[serde(flatten)]
+    scale: Scale,
+    #[serde(default)]
+    restart: RestartConfig,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct ConfigFile {
+    runtime: RuntimeSettings,
+    module: Vec<Module>,
+    instance: Vec<GroupConfig>,
+    channel: Vec<ChannelConfig>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Policy {
+    #[default]
+    Block,
+    Drop,
+}
+
+#[derive(Deserialize)]
+struct ChannelConfig {
+    id: String,
+    capacity: usize,
+    #[serde(default)]
+    policy: Policy,
+}
+
+pub struct Config {
+    pub module_dir: PathBuf,
+    pub modules: BTreeMap<String, Arc<Module>>,
+    pub groups: BTreeMap<String, InstanceGroup>,
+    pub channels: BTreeMap<String, Buffer>,
+}
+
+impl ConfigFile {
+    pub fn resolve(self, config_dir: &Path) -> Result<Config> {
+        let module_dir = config_dir.join(self.runtime.module_dir);
+        let mut modules = BTreeMap::new();
+        for mut module in self.module {
+            ensure!(
+                !module.entrypoint.as_os_str().is_empty(),
+                "module '{}' has an empty entrypoint",
+                module.name
+            );
+            ensure!(
+                !modules.contains_key(&module.name),
+                "duplicate module '{}'",
+                module.name
+            );
+            module.entrypoint = module_dir.join(module.entrypoint);
+            modules.insert(module.name.clone(), Arc::new(module));
+        }
+
+        let mut groups = BTreeMap::new();
+        for group in self.instance {
+            let id = group.id;
+            ensure!(!groups.contains_key(&id), "duplicate instance group '{id}'");
+            let Some(module) = modules.get(&group.module) else {
+                bail!(
+                    "instance group '{id}' references unknown module '{}'",
+                    group.module
+                );
+            };
+            let mut schedulers = group.scheduler.into_iter();
+            let SchedulerConfig { scale, restart } = schedulers.next().unwrap_or_default();
+            ensure!(
+                schedulers.next().is_none(),
+                "multiple scheduler entries for instance group '{id}'"
+            );
+            ensure!(
+                scale.min <= scale.max,
+                "min exceeds max for instance group '{id}'"
+            );
+
+            let mut vars = toml::Table::new();
+            for (key, value) in group.vars.into_iter().flatten() {
+                ensure!(
+                    !vars.contains_key(&key),
+                    "duplicate variable '{key}' for instance group '{id}'"
+                );
+                vars.insert(key, value);
+            }
+            groups.insert(
+                id.clone(),
+                InstanceGroup {
+                    id,
+                    module: Arc::clone(module),
+                    vars,
+                    scale,
+                    restart,
+                },
+            );
+        }
+        let mut channels = BTreeMap::new();
+        for channel in self.channel {
+            let id = channel.id;
+            let buffer = match channel.policy {
+                Policy::Block => Buffer::Block(channel.capacity),
+                Policy::Drop => Buffer::DropOldest(channel.capacity.try_into().map_err(|_| {
+                    anyhow::anyhow!("channel '{id}': drop requires positive capacity")
+                })?),
+            };
+            ensure!(!channels.contains_key(&id), "duplicate channel '{id}'");
+            channels.insert(id, buffer);
+        }
+        Ok(Config {
+            module_dir,
+            modules,
+            groups,
+            channels,
+        })
+    }
+}

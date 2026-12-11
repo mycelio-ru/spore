@@ -1,7 +1,9 @@
 use crate::config::Config;
 use anyhow::Result;
-use tracing::{info, debug};
-use tracing_subscriber::{fmt, EnvFilter};
+use runtime::Runtime;
+use tokio::sync::watch;
+use tracing::info;
+use tracing_subscriber::EnvFilter;
 
 pub struct Server {
     config: Config,
@@ -9,12 +11,10 @@ pub struct Server {
 
 impl Server {
     pub fn new(config: Config) -> Self {
-        Self {
-            config,
-        }
+        Self { config }
     }
 
-    pub fn start(self) -> Result<()> {
+    pub async fn start(self) -> Result<()> {
         let filter = EnvFilter::new(self.config.logging.level);
 
         tracing_subscriber::fmt()
@@ -23,8 +23,17 @@ impl Server {
             .init();
 
         info!("Starting server..");
-        debug!("DEBUG");
-        // Err(anyhow::anyhow!("Something went wrong"))
-        Ok(())
+        let (stop, signal) = watch::channel(false);
+        let listener = tokio::spawn(async move {
+            tokio::signal::ctrl_c().await?;
+            stop.send_replace(true);
+            Ok::<_, std::io::Error>(())
+        });
+        let result = Runtime::new(self.config.runtime).run(signal).await;
+        listener.abort();
+        if let Ok(signal_result) = listener.await {
+            signal_result?;
+        }
+        result
     }
 }

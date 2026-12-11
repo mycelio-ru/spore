@@ -1,0 +1,67 @@
+#[cfg(test)]
+mod class_delivery;
+mod jobs;
+mod loader;
+#[cfg(test)]
+mod tests;
+
+use crate::{bindings, instance::InstanceGroup};
+use anyhow::{Context as _, Result, anyhow};
+use boa_engine::{Context, Module, Source};
+use jobs::Jobs;
+use loader::Loader;
+use std::{path::Path, rc::Rc};
+use tokio::sync::watch;
+
+pub(crate) struct Executor {
+    ctx: Context,
+    jobs: Rc<Jobs>,
+    module: Module,
+}
+
+impl Executor {
+    pub fn new(
+        root: &Path,
+        group: &InstanceGroup,
+        stop: watch::Receiver<bool>,
+        access: bindings::ChannelAccess,
+    ) -> Result<Self> {
+        let root = root
+            .join(".")
+            .canonicalize()
+            .context("resolve module directory")?;
+        let files = Rc::new(
+            boa_engine::module::SimpleModuleLoader::new(&root).map_err(|e| anyhow!("{e}"))?,
+        );
+        let loader = Rc::new(Loader {
+            root,
+            files: files.clone(),
+        });
+        let jobs = Rc::new(Jobs::default());
+        let mut ctx = Context::builder()
+            .module_loader(loader)
+            .job_executor(jobs.clone())
+            .build()
+            .map_err(|e| anyhow!("{e}"))?;
+        bindings::register(&mut ctx, &group.vars, stop, access)
+            .map_err(|e| e.into_erased(&mut ctx))?;
+        let path = group
+            .module
+            .entrypoint
+            .canonicalize()
+            .context("resolve entrypoint")?;
+        let module = Module::parse(Source::from_filepath(&path)?, None, &mut ctx)
+            .map_err(|e| e.into_erased(&mut ctx))?;
+        files.insert(path, module.clone());
+        Ok(Self { ctx, jobs, module })
+    }
+
+    pub async fn run(mut self) -> Result<()> {
+        let promise = self.module.load_link_evaluate(&mut self.ctx);
+        self.jobs
+            .finish(promise, &mut self.ctx)
+            .await
+            .map_err(|e| e.into_erased(&mut self.ctx))?;
+        Ok(())
+    }
+}

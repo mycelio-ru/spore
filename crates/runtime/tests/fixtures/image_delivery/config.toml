@@ -1,0 +1,43 @@
+[[module]]
+name = "source"
+entrypoint = "source.js"
+
+[[module]]
+name = "consumer"
+entrypoint = "consumer.js"
+
+[[instance]]
+id = "source"
+module = "source"
+
+[[instance]]
+id = "early"
+module = "consumer"
+[[instance.vars]]
+input = "early"
+
+[[instance]]
+id = "late"
+module = "consumer"
+[[instance.vars]]
+input = "late"
+
+[[channel]]
+id = "input"
+capacity = 1
+
+[[channel]]
+id = "early"
+capacity = 0
+
+[[channel]]
+id = "late"
+capacity = 0
+
+[[channel]]
+id = "result"
+capacity = 0
+
+[[channel]]
+id = "release"
+capacity = 0

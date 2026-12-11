@@ -1,0 +1,35 @@
+[logging]
+level = "info"
+
+[[module]]
+name = "reader"
+entrypoint = "reader.js"
+
+[[module]]
+name = "writer"
+entrypoint = "writer.js"
+
+[[instance]]
+id = "reader"
+module = "reader"
+
+[[instance]]
+id = "writer"
+module = "writer"
+
+[[channel]]
+id = "direct"
+capacity = 0
+
+[[channel]]
+id = "control"
+capacity = 0
+
+[[channel]]
+id = "buffer"
+capacity = 1
+
+[[channel]]
+id = "latest"
+capacity = 1
+policy = "drop"

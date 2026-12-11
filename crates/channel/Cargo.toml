@@ -1,0 +1,9 @@
+[package]
+name = "channel"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+image = { path = "../image" }
+tokio.workspace = true

@@ -1,0 +1,26 @@
+[logging]
+level = "info"
+
+[[module]]
+name = "worker"
+entrypoint = "restart.js"
+
+[[instance]]
+id = "worker"
+module = "worker"
+[[instance.scheduler]]
+min = 1
+max = 1
+restart = { policy = "on_failure", delay_ms = 0, max_retries = 1 }
+
+[[channel]]
+id = "started"
+capacity = 1
+
+[[channel]]
+id = "reader"
+capacity = 0
+
+[[channel]]
+id = "writer"
+capacity = 0
