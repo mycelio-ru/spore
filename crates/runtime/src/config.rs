@@ -39,6 +39,7 @@ pub struct ConfigFile {
     module: Vec<Module>,
     instance: Vec<GroupConfig>,
     channel: Vec<ChannelConfig>,
+    volume: Vec<VolumeConfig>,
 }
 
 #[derive(Default, Deserialize)]
@@ -57,7 +58,24 @@ struct ChannelConfig {
     policy: Policy,
 }
 
+#[derive(Deserialize)]
+struct VolumeConfig {
+    id: String,
+    #[serde(default)]
+    path: PathBuf,
+    #[serde(default)]
+    backend: Option<String>,
+    #[serde(default)]
+    read_only: bool,
+}
+
+pub struct FsVolume {
+    pub path: PathBuf,
+    pub read_only: bool,
+}
+
 pub struct Config {
+    pub volumes: BTreeMap<String, FsVolume>,
     pub module_dir: PathBuf,
     pub modules: BTreeMap<String, Arc<Module>>,
     pub groups: BTreeMap<String, InstanceGroup>,
@@ -135,7 +153,32 @@ impl ConfigFile {
             ensure!(!channels.contains_key(&id), "duplicate channel '{id}'");
             channels.insert(id, buffer);
         }
+        let mut volumes = BTreeMap::new();
+        for volume in self.volume {
+            ensure!(
+                volume.backend.as_deref().unwrap_or("fs") == "fs",
+                "volume '{}': only the fs backend is supported",
+                volume.id
+            );
+            ensure!(
+                !volume.id.is_empty() && !volume.path.as_os_str().is_empty(),
+                "volume id and path must be nonempty"
+            );
+            ensure!(
+                !volumes.contains_key(&volume.id),
+                "duplicate volume '{}'",
+                volume.id
+            );
+            volumes.insert(
+                volume.id,
+                FsVolume {
+                    path: config_dir.join(volume.path),
+                    read_only: volume.read_only,
+                },
+            );
+        }
         Ok(Config {
+            volumes,
             module_dir,
             modules,
             groups,

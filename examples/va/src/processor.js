@@ -65,6 +65,7 @@ while (Instance.isRunning()) {
     if (!!suggestion) {
         vehicleRegistry.registerDetection(suggestion.getEntity().getId(), detection)
 
-        Volume.get("vehicle").write(`${suggestion.getEntity().getId()}/${UUID.generate()}`, detection.getImage())
+        const path = `${suggestion.getEntity().getId()}/${UUID.generate()}.jpg`
+        await Volume.get("vehicle").get(path).write(detection.getImage().encode("jpeg"))
     }
 }

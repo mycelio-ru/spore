@@ -42,6 +42,18 @@ impl Runtime {
 
     pub async fn run(self, mut stop: watch::Receiver<bool>) -> Result<()> {
         let config = &self.config;
+        let volumes = config
+            .volumes
+            .iter()
+            .map(|(id, settings)| {
+                let volume = volume::Volume::open(&settings.path, settings.read_only)
+                    .with_context(|| {
+                        format!("open volume '{id}' at {}", settings.path.display())
+                    })?;
+                Ok((id.clone(), std::sync::Arc::new(volume)))
+            })
+            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+        let volumes = Rc::new(volumes);
         let mut scheduler = Scheduler::new(config, Instant::now());
         let mut active = FuturesUnordered::new();
         let mut failure = None;
@@ -58,10 +70,11 @@ impl Runtime {
                     id: instance.id,
                     channels: self.channels.clone(),
                 };
+                let volumes = volumes.clone();
                 active.push(async move {
                     info!(id = ?instance.id, group = %group.id, "Starting instance");
                     let result = async {
-                        Executor::new(&config.module_dir, group, stop, access)?
+                        Executor::new(&config.module_dir, group, stop, access, volumes)?
                             .run()
                             .await
                     }

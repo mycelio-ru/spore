@@ -1,0 +1,49 @@
+[logging]
+level = "info"
+
+[runtime]
+module_dir = "./src"
+
+[[volume]]
+id = "source"
+read_only = true
+path = "./asset"
+
+[[volume]]
+id = "output"
+path = "./output"
+
+[[channel]]
+id = "crops"
+capacity = 5
+policy = "block"
+
+[[module]]
+name = "crop"
+entrypoint = "crop.js"
+
+[[module]]
+name = "save"
+entrypoint = "save.js"
+
+[[instance]]
+id = "cropper"
+module = "crop"
+[[instance.vars]]
+repetitions = 12
+min_width = 96
+max_width = 320
+min_height = 80
+max_height = 240
+[[instance.scheduler]]
+min = 1
+max = 1
+restart = { policy = "never" }
+
+[[instance]]
+id = "writer"
+module = "save"
+[[instance.scheduler]]
+min = 1
+max = 1
+restart = { policy = "never" }

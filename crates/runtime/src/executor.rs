@@ -25,6 +25,7 @@ impl Executor {
         group: &InstanceGroup,
         stop: watch::Receiver<bool>,
         access: bindings::ChannelAccess,
+        volumes: bindings::Volumes,
     ) -> Result<Self> {
         let root = root
             .join(".")
@@ -43,7 +44,7 @@ impl Executor {
             .job_executor(jobs.clone())
             .build()
             .map_err(|e| anyhow!("{e}"))?;
-        bindings::register(&mut ctx, &group.vars, stop, access)
+        bindings::register(&mut ctx, &group.vars, stop, access, volumes)
             .map_err(|e| e.into_erased(&mut ctx))?;
         let path = group
             .module

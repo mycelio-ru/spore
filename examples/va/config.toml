@@ -65,8 +65,9 @@ id = "paddleocr"
 engine = "onnxruntime"
 path = "./model/paddleocr.onnx"
 
-[[asset]]
+[[volume]]
 id = "migrations"
+read_only = true
 path = "./asset/migrations"
 
 [[volume]]

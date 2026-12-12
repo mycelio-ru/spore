@@ -65,3 +65,41 @@ async fn restart_keeps_buffered_messages_and_removes_old_waiters() {
     assert_eq!(log.matches("Starting instance").count(), 2, "{log}");
     assert_eq!(log.matches("Instance completed").count(), 1, "{log}");
 }
+
+#[tokio::test]
+async fn fs_volumes_list_migrations_and_read_jpeg_bytes() {
+    let output = serve("volume/config.toml").await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bytes = include_bytes!("../../../examples/cropper/asset/grid.jpg");
+    let sum: u64 = bytes.iter().map(|b| u64::from(*b)).sum();
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains(&format!("JPEG {} {sum}", bytes.len()))
+    );
+}
+
+#[tokio::test]
+async fn fs_volumes_share_atomic_writes_and_enforce_access_mode() {
+    use std::{fs, time::SystemTime};
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("spore-write-{}-{nonce}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir(dir.join("data")).unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/volume-write");
+    for name in ["config.toml", "writer.js", "reader.js"] {
+        fs::copy(fixture.join(name), dir.join(name)).unwrap();
+    }
+    let output = serve(dir.join("config.toml").to_str().unwrap()).await;
+    fs::remove_dir_all(dir).unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

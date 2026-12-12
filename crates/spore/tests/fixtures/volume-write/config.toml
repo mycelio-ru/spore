@@ -1,0 +1,31 @@
+[logging]
+level = "info"
+
+[[volume]]
+id = "output"
+path = "data"
+
+[[volume]]
+id = "source"
+path = "data"
+read_only = true
+
+[[module]]
+name = "reader"
+entrypoint = "reader.js"
+
+[[module]]
+name = "writer"
+entrypoint = "writer.js"
+
+[[instance]]
+id = "reader"
+module = "reader"
+
+[[instance]]
+id = "writer"
+module = "writer"
+
+[[channel]]
+id = "sync"
+capacity = 0

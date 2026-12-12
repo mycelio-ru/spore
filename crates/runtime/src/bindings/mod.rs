@@ -1,3 +1,5 @@
+mod volume;
+pub(crate) use volume::Volumes;
 mod channel;
 mod console;
 mod image;
@@ -18,7 +20,9 @@ pub(crate) fn register(
     vars: &toml::Table,
     stop: watch::Receiver<bool>,
     access: ChannelAccess,
+    volumes: Volumes,
 ) -> JsResult<()> {
+    volume::register(ctx, volumes)?;
     console::register(ctx)?;
     instance::register(ctx, vars, stop)?;
     message::register(ctx)?;

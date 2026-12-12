@@ -105,3 +105,15 @@ fn validates_channel_declarations_before_launch() {
         assert!(err.to_string().contains(expected), "{err}");
     }
 }
+
+#[test]
+fn rejects_duplicate_volumes_and_unimplemented_backends() {
+    let volume = "[[volume]]\nid='data'\npath='data'\n";
+    for config in [
+        volume.repeat(2),
+        format!("{volume}backend='memory'"),
+        format!("{volume}backend='s3'"),
+    ] {
+        assert!(resolve(&config).is_err());
+    }
+}

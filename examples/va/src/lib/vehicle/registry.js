@@ -62,9 +62,10 @@ export class Registry {
         this.#vehicleReId = new VehicleReID()
     }
 
-    #init() {
-        for (let migration of Asset.get("migrations").list().toSorted((a, b) => a.path.localeCompare(b.path))) {
-            this.#db.query(migration.read())
+    async #init() {
+        const migrations = await Volume.get("migrations").list({ filter: file => file.path.endsWith(".sql") });
+        for (const migration of migrations.toSorted((a, b) => a.path.localeCompare(b.path))) {
+            await this.#db.query(await migration.readText())
         }
     }
 

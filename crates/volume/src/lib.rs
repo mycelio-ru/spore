@@ -1,0 +1,216 @@
+use anyhow::{Result, ensure};
+use rustix::fs::{
+    AtFlags, Dir, FileType, Mode, OFlags, mkdirat, open, openat, renameat, statat, unlinkat,
+};
+use rustix::io::Errno;
+use std::{
+    ffi::OsStr,
+    fs,
+    io::{Read, Write},
+    os::unix::ffi::OsStrExt,
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+const DIRECTORY: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::CLOEXEC);
+const CHILD_DIR: OFlags = DIRECTORY.union(OFlags::NOFOLLOW);
+
+// Outside the UTF-8 namespace exposed by File, including while a write is in flight.
+const STAGING_PREFIX: &[u8] = b".spore-\xff";
+
+pub struct Volume {
+    root: fs::File,
+    read_only: bool,
+}
+
+impl Volume {
+    pub fn open(path: &Path, read_only: bool) -> Result<Self> {
+        if !read_only {
+            fs::create_dir_all(path)?;
+        }
+        Ok(Self {
+            read_only,
+            root: open(path, DIRECTORY, Mode::empty())?.into(),
+        })
+    }
+
+    pub fn validate(path: &str) -> Result<()> {
+        ensure!(
+            !path.contains('\0') && path.split('/').all(|p| !matches!(p, "" | "." | "..")),
+            "expected a relative file path with regular components"
+        );
+        Ok(())
+    }
+
+    // Resolve every component relative to an open directory, refusing symlink traversal.
+    fn directory(&self, path: &str, create: bool) -> Result<fs::File> {
+        let mut dir = self.root.try_clone()?;
+        for component in path.split('/').filter(|p| !p.is_empty()) {
+            let child = openat(&dir, component, CHILD_DIR, Mode::empty());
+            dir = match child {
+                Err(Errno::NOENT) if create => {
+                    match mkdirat(&dir, component, Mode::RWXU) {
+                        Ok(()) | Err(Errno::EXIST) => (),
+                        Err(e) => return Err(e.into()),
+                    }
+                    openat(&dir, component, CHILD_DIR, Mode::empty())?
+                }
+                result => result?,
+            }
+            .into();
+        }
+        Ok(dir)
+    }
+
+    pub fn read(&self, path: &str) -> Result<Vec<u8>> {
+        Self::validate(path)?;
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let dir = self.directory(parent, false)?;
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        let mut file = fs::File::from(openat(&dir, name, flags, Mode::empty())?);
+        ensure!(file.metadata()?.is_file(), "expected a regular file");
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub fn ensure_writable(&self) -> Result<()> {
+        ensure!(!self.read_only, "volume is read-only");
+        Ok(())
+    }
+
+    pub fn write(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        self.ensure_writable()?;
+        Self::validate(path)?;
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let dir = self.directory(parent, true)?;
+        match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => ensure!(
+                FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile,
+                "expected a regular file"
+            ),
+            Err(Errno::NOENT) => (),
+            Err(e) => return Err(e.into()),
+        }
+
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let suffix = format!("{}-{seq}", std::process::id());
+            let tmp = [STAGING_PREFIX, suffix.as_bytes()].concat();
+            let tmp = OsStr::from_bytes(&tmp);
+            let flags = OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC;
+            let fd = match openat(&dir, tmp, flags, Mode::RUSR | Mode::WUSR) {
+                Err(Errno::EXIST) => continue,
+                result => result?,
+            };
+            let mut file = fs::File::from(fd);
+            let result = file
+                .write_all(bytes)
+                .and_then(|()| Ok(renameat(&dir, tmp, &dir, name)?));
+            if result.is_err() {
+                unlinkat(&dir, tmp, AtFlags::empty())?;
+            }
+            return Ok(result?);
+        }
+    }
+
+    pub fn list(&self) -> Result<Vec<String>> {
+        let mut files = Vec::new();
+        let mut dirs = vec![String::new()];
+        while let Some(prefix) = dirs.pop() {
+            let dir = self.directory(&prefix, false)?;
+            for entry in Dir::read_from(&dir)? {
+                let entry = entry?;
+                if entry.file_name().to_bytes().starts_with(STAGING_PREFIX) {
+                    continue;
+                }
+                let name = entry.file_name().to_str()?;
+                if matches!(name, "." | "..") {
+                    continue;
+                }
+                let path = if prefix.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                let kind = match entry.file_type() {
+                    FileType::Unknown => FileType::from_raw_mode(
+                        statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?.st_mode,
+                    ),
+                    kind => kind,
+                };
+                match kind {
+                    FileType::Directory => dirs.push(path),
+                    FileType::RegularFile => files.push(path),
+                    _ => {}
+                }
+            }
+        }
+        Ok(files)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{os::unix::fs::symlink, time::SystemTime};
+
+    #[test]
+    fn list_tracks_disk_changes_and_reads_stay_under_the_open_root() -> Result<()> {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("spore-volume-{}-{nonce}", std::process::id()));
+        fs::create_dir(&base)?;
+        let root = base.join("root");
+        assert!(Volume::open(&root, true).is_err());
+        assert!(!root.exists());
+        let volume = Volume::open(&root, false)?;
+        assert!(volume.list()?.is_empty());
+
+        fs::write(base.join("outside"), b"outside")?;
+        fs::create_dir(root.join("sub"))?;
+        fs::write(root.join("sub/file"), [0, 255, 7])?;
+        symlink(&base, root.join("linked-dir"))?;
+        assert_eq!(volume.list()?, ["sub/file"]);
+        assert_eq!(volume.read("sub/file")?, [0, 255, 7]);
+        fs::remove_file(root.join("sub/file"))?;
+        symlink(base.join("outside"), root.join("sub/file"))?;
+        assert!(volume.list()?.is_empty());
+        for path in [
+            "sub/file",
+            "linked-dir/outside",
+            "../outside",
+            "/outside",
+            "sub",
+        ] {
+            assert!(volume.read(path).is_err(), "{path}");
+            assert!(volume.write(path, b"blocked").is_err(), "{path}");
+        }
+        assert_eq!(fs::read(base.join("outside"))?, b"outside");
+        let readonly = Volume::open(&root, true)?;
+        assert!(readonly.write("missing/file", b"blocked").is_err());
+        assert!(!root.join("missing").exists());
+
+        volume.write("new/file", b"original")?;
+        let mut original = fs::File::open(root.join("new/file"))?;
+        std::thread::scope(|scope| {
+            let a = scope.spawn(|| volume.write("new/file", &[1; 8192]));
+            let b = scope.spawn(|| volume.write("new/file", &[2; 8192]));
+            a.join().unwrap()?;
+            b.join().unwrap()
+        })?;
+        let bytes = volume.read("new/file")?;
+        assert!(bytes == [1; 8192] || bytes == [2; 8192]);
+        let mut old = String::new();
+        original.read_to_string(&mut old)?;
+        assert_eq!(old, "original");
+        assert_eq!(volume.list()?, ["new/file"]);
+        fs::remove_dir_all(base)?;
+        Ok(())
+    }
+}

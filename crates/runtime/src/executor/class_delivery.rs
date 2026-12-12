@@ -108,7 +108,7 @@ fn instance(
         id: group.new_instance().id,
         channels,
     };
-    let mut executor = Executor::new(root(), group, stop, access)?;
+    let mut executor = Executor::new(root(), group, stop, access, Default::default())?;
     executor.ctx.insert_data(pipe);
     for (name, length, function) in [
         (
