@@ -75,10 +75,15 @@ async fn fs_volumes_list_migrations_and_read_jpeg_bytes() {
         String::from_utf8_lossy(&output.stderr)
     );
     let bytes = include_bytes!("../../../examples/cropper/asset/grid.jpg");
+    let log = String::from_utf8_lossy(&output.stdout);
+    let header = bytes[..16]
+        .iter()
+        .map(u8::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(log.contains(&format!("JPEG header [{header}]")), "{log}");
     let sum: u64 = bytes.iter().map(|b| u64::from(*b)).sum();
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains(&format!("JPEG {} {sum}", bytes.len()))
-    );
+    assert!(log.contains(&format!("JPEG {} {sum}", bytes.len())));
 }
 
 #[tokio::test]

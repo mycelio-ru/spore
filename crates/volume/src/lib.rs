@@ -6,7 +6,7 @@ use rustix::io::Errno;
 use std::{
     ffi::OsStr,
     fs,
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     os::unix::ffi::OsStrExt,
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
@@ -65,14 +65,26 @@ impl Volume {
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
+        self.read_range(path, 0, None)
+    }
+
+    pub fn read_range(&self, path: &str, offset: u64, size: Option<u64>) -> Result<Vec<u8>> {
         Self::validate(path)?;
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
         let dir = self.directory(parent, false)?;
         let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
         let mut file = fs::File::from(openat(&dir, name, flags, Mode::empty())?);
-        ensure!(file.metadata()?.is_file(), "expected a regular file");
+        let metadata = file.metadata()?;
+        ensure!(metadata.is_file(), "expected a regular file");
+        if size == Some(0) || (offset > 0 && offset >= metadata.len()) {
+            return Ok(Vec::new());
+        }
+        if offset > 0 {
+            file.seek(SeekFrom::Start(offset))?;
+        }
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
+        file.take(size.unwrap_or(u64::MAX))
+            .read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 
@@ -178,6 +190,14 @@ mod tests {
         symlink(&base, root.join("linked-dir"))?;
         assert_eq!(volume.list()?, ["sub/file"]);
         assert_eq!(volume.read("sub/file")?, [0, 255, 7]);
+        volume.write("sub/file", &[0, 1, 2, 3, 4, 5, 6, 7])?;
+        assert_eq!(volume.read_range("sub/file", 3, Some(2))?, [3, 4]);
+        assert_eq!(volume.read_range("sub/file", 6, Some(4))?, [6, 7]);
+        assert_eq!(volume.read_range("sub/file", 6, None)?, [6, 7]);
+        for (offset, size) in [(3, Some(0)), (8, None), (u64::MAX, Some(2))] {
+            assert!(volume.read_range("sub/file", offset, size)?.is_empty());
+        }
+        assert!(volume.read_range("missing", 0, Some(0)).is_err());
         fs::remove_file(root.join("sub/file"))?;
         symlink(base.join("outside"), root.join("sub/file"))?;
         assert!(volume.list()?.is_empty());
@@ -188,6 +208,7 @@ mod tests {
             "/outside",
             "sub",
         ] {
+            assert!(volume.read_range(path, 0, Some(0)).is_err(), "{path}");
             assert!(volume.read(path).is_err(), "{path}");
             assert!(volume.write(path, b"blocked").is_err(), "{path}");
         }

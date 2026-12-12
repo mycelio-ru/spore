@@ -63,7 +63,7 @@ export class Registry {
     }
 
     async #init() {
-        const migrations = await Volume.get("migrations").list({ filter: file => file.path.endsWith(".sql") });
+        const migrations = Volume.get("migrations").find({ filter: file => file.path.endsWith(".sql") });
         for (const migration of migrations.toSorted((a, b) => a.path.localeCompare(b.path))) {
             await this.#db.query(await migration.readText())
         }
