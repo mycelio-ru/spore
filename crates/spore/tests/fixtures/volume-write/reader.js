@@ -6,7 +6,7 @@ const file = output.get(path);
 if (output.find(options).length) throw Error("expected an empty volume");
 
 const sync = Channel.get("sync");
-await sync.send(Message.builder().setData(true).build());
+await sync.send(Message.builder().build());
 await sync.recv();
 const files = output.find(options);
 if (files.length !== 1 || (await file.read()).join() !== "0,255") throw Error("missing writer snapshot");

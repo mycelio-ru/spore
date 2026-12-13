@@ -67,9 +67,10 @@ pub(crate) fn promise<T: 'static>(
 }
 
 fn send(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let access = ChannelAccess::get(ctx);
-    let op = message::snapshot(args.get_or_undefined(0))
-        .and_then(|message| Ok(access.handle(this)?.borrow_mut().send(access.id, message)));
+    let op = message::snapshot(args.get_or_undefined(0)).and_then(|message| {
+        let access = ChannelAccess::get(ctx);
+        Ok(access.handle(this)?.borrow_mut().send(access.id, message))
+    });
     promise(op, ctx, |(), _| JsValue::undefined())
 }
 

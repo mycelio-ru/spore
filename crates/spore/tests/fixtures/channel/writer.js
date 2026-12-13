@@ -2,15 +2,20 @@ const direct = Channel.get("direct");
 const control = Channel.get("control");
 const buffer = Channel.get("buffer");
 const latest = Channel.get("latest");
-const message = value => Message.builder().setData(value).build();
+const message = value => Message.builder().setField("value", Codec.marshal(value)).build();
 
-if ((await control.recv()).getData() !== "ready") throw Error("reader handshake");
-if (await direct.send(message("value\uD800")) !== undefined) throw Error("send result");
+if (Codec.unmarshal((await control.recv()).getField("value")) !== "ready") throw Error("reader handshake");
+if (await direct.send(message("value🚀")) !== undefined) throw Error("send result");
 
 const builder = Message.builder();
-await buffer.send(builder.setData(1).build());
-const second = buffer.send(builder.setData(2).build());
-const third = buffer.send(builder.setData(3).build());
+await buffer.send(builder.setField("value", Codec.marshal(1)).build());
+const item = { id: 2 };
+const payload = {selected: item};
+const packet = message(payload);
+const second = buffer.send(packet);
+item.id = 3;
+const third = buffer.send(message(payload));
+item.id = 4;
 let accepted = false;
 second.then(() => { accepted = true; });
 await Promise.resolve();
@@ -22,15 +27,16 @@ await third;
 
 const saved = message(false);
 latest.send(saved);
-const invalid = latest.send(message(() => {}));
+const invalid = latest.send({});
 if (!(invalid instanceof Promise)) throw Error("send must return a Promise");
 await invalid.then(() => { throw Error("unsupported data accepted"); }, () => {});
-if (latest.tryRecv()?.getData() !== false) throw Error("failed send changed buffer");
+if (Codec.unmarshal(latest.tryRecv().getField("value")) !== false) throw Error("failed send changed buffer");
 latest.send(saved);
 latest.send(message(null));
-if (latest.tryRecv()?.getData() !== null) throw Error("drop did not replace oldest");
+if (Codec.unmarshal(latest.tryRecv().getField("value")) !== null) throw Error("drop did not replace oldest");
 if (latest.tryRecv() !== undefined) throw Error("duplicate delivery after drop");
-for (const value of [undefined, -0, NaN, Infinity]) {
-    latest.send(message(value));
-    if (!Object.is(latest.tryRecv().getData(), value)) throw Error("scalar changed");
-}
+const bytes = new Uint8Array([0, 17, 255]);
+const binary = Message.builder().setField("binary", Bytes.copyFrom(bytes)).build();
+bytes.fill(42);
+await direct.send(binary);
+await direct.send(binary);

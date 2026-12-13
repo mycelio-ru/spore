@@ -27,6 +27,41 @@ impl Image {
         })
     }
 
+    pub fn decode_jpeg(bytes: &[u8]) -> Result<Self> {
+        let rgb = image_codec::load_from_memory_with_format(bytes, image_codec::ImageFormat::Jpeg)?
+            .into_rgb8();
+        Self::from_rgb8(rgb.width(), rgb.height(), rgb.into_raw())
+    }
+
+    pub fn encode_jpeg(&self) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        image_codec::codecs::jpeg::JpegEncoder::new(&mut bytes).encode(
+            self.pixels(),
+            self.width,
+            self.height,
+            image_codec::ExtendedColorType::Rgb8,
+        )?;
+        Ok(bytes)
+    }
+
+    pub fn crop(&self, x: u32, y: u32, width: u32, height: u32) -> Result<Self> {
+        ensure!(
+            width > 0
+                && height > 0
+                && width <= self.width
+                && height <= self.height
+                && x <= self.width - width
+                && y <= self.height - height,
+            "crop outside image"
+        );
+        let mut pixels = Vec::with_capacity(width as usize * height as usize * 3);
+        for row in y..y + height {
+            let start = (row as usize * self.width as usize + x as usize) * 3;
+            pixels.extend_from_slice(&self.pixels[start..start + width as usize * 3]);
+        }
+        Self::from_rgb8(width, height, pixels)
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }

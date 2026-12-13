@@ -9,7 +9,7 @@ use crate::{bindings, instance::InstanceGroup};
 use anyhow::{Context as _, Result, anyhow};
 use boa_engine::{Context, Module, Source};
 use jobs::Jobs;
-use loader::Loader;
+pub(crate) use loader::Loader;
 use std::{path::Path, rc::Rc};
 use tokio::sync::watch;
 

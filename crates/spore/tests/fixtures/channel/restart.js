@@ -1,7 +1,7 @@
 const started = Channel.get("started");
 const reader = Channel.get("reader");
 const writer = Channel.get("writer");
-const marker = Message.builder().setData(true).build();
+const marker = Message.builder().build();
 if (started.tryRecv() === undefined) {
     started.send(marker);
     reader.recv();
@@ -10,5 +10,5 @@ if (started.tryRecv() === undefined) {
 }
 if (writer.tryRecv() !== undefined) throw Error("stopped writer delivered");
 const waiting = reader.send(marker);
-if (reader.tryRecv()?.getData() !== true) throw Error("stopped reader consumed message");
+if (reader.tryRecv() === undefined) throw Error("stopped reader consumed message");
 await waiting;

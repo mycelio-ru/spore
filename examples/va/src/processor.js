@@ -1,3 +1,4 @@
+import {decodeDetection} from "./lib/vehicle/message"
 import {PaddleOCR} from "./lib/ai/paddleocr"
 import {Yolo, Class} from "./lib/ai/yolo"
 import {BoundingBox} from "./lib/detection"
@@ -56,7 +57,7 @@ while (Instance.isRunning()) {
      *
      * @type {VehicleDetection}
      */
-    let detection = await vehicleChannel.recv().getData()
+    let detection = decodeDetection(await vehicleChannel.recv())
 
     detection.addChildren(resolvePlateDetections(detection.getImage()).toArray())
 

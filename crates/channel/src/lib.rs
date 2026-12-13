@@ -2,4 +2,4 @@ mod channel;
 mod message;
 
 pub use channel::{Buffer, Channel, Operation};
-pub use message::Message;
+pub use message::{Field, Fields, Message};

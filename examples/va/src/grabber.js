@@ -11,7 +11,7 @@ let grabber = Grabber
 while (Instance.isRunning()) {
     let message = Message
         .builder()
-        .setData(await grabber.grab())
+        .setField("frame", await grabber.grab())
         .build()
 
     await recorderChannel.send(message)

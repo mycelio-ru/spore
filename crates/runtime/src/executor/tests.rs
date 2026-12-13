@@ -106,3 +106,102 @@ async fn boa_timeout_wakes_a_pending_module() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn named_fields_survive_three_instances_without_copying() -> anyhow::Result<()> {
+    use crate::{
+        bindings::{ChannelAccess, Registry},
+        module::Module as AppModule,
+    };
+    use channel::{Buffer, Channel, Field, Operation};
+    use std::sync::Arc;
+    let group = InstanceGroup {
+        id: "worker".into(),
+        module: Arc::new(AppModule {
+            name: "worker".into(),
+            entrypoint: Default::default(),
+        }),
+        vars: Default::default(),
+        scale: Default::default(),
+        restart: Default::default(),
+    };
+    let channels = Registry::new(
+        ["input", "output"]
+            .into_iter()
+            .map(|name| {
+                (
+                    name.to_owned(),
+                    Rc::new(RefCell::new(Channel::new(Buffer::Block(1)))),
+                )
+            })
+            .collect(),
+    );
+    let host = group.new_instance().id;
+    let frame = Arc::new(image::Image::from_rgb8(1, 1, vec![1, 2, 3])?);
+    let pixels = Arc::downgrade(&frame);
+    assert!(matches!(
+        channels["input"].borrow_mut().send(
+            host,
+            Arc::new(channel::Fields::from([(
+                "frame".encode_utf16().collect(),
+                channel::Field::Image(frame)
+            )]))
+        ),
+        Operation::Ready(())
+    ));
+    let (_stop, signal) = watch::channel(false);
+    let stages = [
+        r#"const frame = (await Channel.get("input").recv()).getField("frame");
+           const msg = Message.builder().setField("metadata", Codec.marshal({id: 7})).setField("frame", frame).build();
+           await Channel.get("output").send(msg);"#,
+        r#"const msg = Channel.get("input").tryRecv();
+           if (msg.getField("frame").width !== 1) throw Error("missing frame");
+           await Channel.get("output").send(msg);"#,
+        r#"const msg = await Channel.get("input").recv();
+           if (Codec.unmarshal(msg.getField("metadata")).id !== 7 || msg.getField("frame").height !== 1)
+               throw Error("incomplete fields");"#,
+    ];
+    let mut metadata = None;
+    for (i, code) in stages.iter().enumerate() {
+        let mut executor = script(code);
+        bindings::register(
+            &mut executor.ctx,
+            &group.vars,
+            signal.clone(),
+            ChannelAccess {
+                id: group.new_instance().id,
+                channels: channels.clone(),
+            },
+            Default::default(),
+        )
+        .map_err(|e| e.into_erased(&mut executor.ctx))?;
+        tokio::time::timeout(Duration::from_secs(5), executor.run()).await??;
+        boa_gc::force_collect();
+        if i < 2 {
+            let packet = channels["output"]
+                .borrow_mut()
+                .try_recv()
+                .expect("stage output");
+            let fields = &packet;
+            let Some(Field::Image(image)) = fields.get(&"frame".encode_utf16().collect::<Vec<_>>())
+            else {
+                panic!("missing image")
+            };
+            let Some(Field::Bytes(bytes)) =
+                fields.get(&"metadata".encode_utf16().collect::<Vec<_>>())
+            else {
+                panic!("missing bytes")
+            };
+            assert_eq!(Arc::as_ptr(image), pixels.as_ptr());
+            let first = metadata.get_or_insert_with(|| Arc::downgrade(bytes));
+            assert_eq!(first.as_ptr(), Arc::as_ptr(bytes));
+            assert!(matches!(
+                channels["input"].borrow_mut().send(host, packet),
+                Operation::Ready(())
+            ));
+        }
+    }
+    assert!(metadata.unwrap().upgrade().is_none());
+    assert!(pixels.upgrade().is_none());
+    Ok(())
+}

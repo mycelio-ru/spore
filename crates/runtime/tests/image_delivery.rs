@@ -26,7 +26,13 @@ async fn three_instances_share_pixels_until_the_last_consumer_finishes() {
     let weak = Arc::downgrade(&frame);
     let input = runtime.channel("input").unwrap();
     assert!(matches!(
-        input.borrow_mut().send(host, Message::Image(frame)),
+        input.borrow_mut().send(
+            host,
+            Arc::new(channel::Fields::from([(
+                "frame".encode_utf16().collect(),
+                channel::Field::Image(frame)
+            )]))
+        ),
         Operation::Ready(())
     ));
 
@@ -34,15 +40,18 @@ async fn three_instances_share_pixels_until_the_last_consumer_finishes() {
     let release = runtime.channel("release").unwrap();
     let observe = async {
         let early = result.borrow_mut().recv(host);
-        let Message::Image(early) = accepted(early).await else {
+        let packet = accepted(early).await;
+        let Some(channel::Field::Image(early)) =
+            packet.get(&"frame".encode_utf16().collect::<Vec<_>>())
+        else {
             panic!("expected early frame")
         };
-        assert_eq!(Arc::as_ptr(&early), weak.as_ptr());
+        assert_eq!(Arc::as_ptr(early), weak.as_ptr());
         assert_eq!(early.pixels().as_ptr(), pixel_address);
-        drop(early);
+        drop(packet);
 
         let ready = release.borrow_mut().recv(host);
-        assert_eq!(accepted(ready).await, Message::Bool(true));
+        assert_eq!(accepted(ready).await, Message::default());
         // The slow consumer still holds its JS wrapper. Let the other contexts exit and Boa collect.
         loop {
             boa_gc::force_collect();
@@ -52,13 +61,16 @@ async fn three_instances_share_pixels_until_the_last_consumer_finishes() {
             tokio::task::yield_now().await;
         }
 
-        let resume = release.borrow_mut().send(host, Message::Null);
+        let resume = release.borrow_mut().send(host, Message::default());
         accepted(resume).await;
         let late = result.borrow_mut().recv(host);
-        let Message::Image(late) = accepted(late).await else {
+        let packet = accepted(late).await;
+        let Some(channel::Field::Image(late)) =
+            packet.get(&"frame".encode_utf16().collect::<Vec<_>>())
+        else {
             panic!("expected late frame")
         };
-        assert_eq!(Arc::as_ptr(&late), weak.as_ptr());
+        assert_eq!(Arc::as_ptr(late), weak.as_ptr());
         assert_eq!(late.pixels().as_ptr(), pixel_address);
         assert_eq!(late.pixels(), [1, 2, 3, 4, 5, 6]);
         Ok(())

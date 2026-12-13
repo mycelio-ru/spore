@@ -31,9 +31,9 @@ try {
         const cropped = Canvas.builder().setImage(image).build()
             .addModifier(new Canvas.CropModifier(x, y, width, height))
             .commit();
-        await crops.send(Message.builder().setData(cropped).build());
+        await crops.send(Message.builder().setField("frame", cropped).build());
         console.log(`Crop ${i + 1}: (${x}, ${y}), ${width}x${height}`);
     }
 } finally {
-    await crops.send(Message.builder().setData(null).build());
+    await crops.send(Message.builder().build());
 }

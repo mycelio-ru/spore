@@ -4,7 +4,7 @@ use boa_engine::module::{
 use boa_engine::{Context, JsNativeError, JsResult, Module, js_string};
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
-pub(super) struct Loader {
+pub(crate) struct Loader {
     pub root: PathBuf,
     pub files: Rc<SimpleModuleLoader>,
 }

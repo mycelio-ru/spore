@@ -17,7 +17,7 @@ let prevTime
 while (Instance.isRunning()) {
     prevTime = Time.now()
 
-    let image = await recorderChannel.recv()
+    let image = (await recorderChannel.recv()).getField("frame")
 
     let canvas = Canvas
         .builder()
