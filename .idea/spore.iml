@@ -20,6 +20,7 @@
       <sourceFolder url="file://$MODULE_DIR$/crates/media/examples" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/media/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/media/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/tensor/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/volume/src" isTestSource="false" />
       <excludeFolder url="file://$MODULE_DIR$/target" />
     </content>

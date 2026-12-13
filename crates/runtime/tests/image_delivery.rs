@@ -85,3 +85,31 @@ async fn three_instances_share_pixels_until_the_last_consumer_finishes() {
     boa_gc::force_collect();
     assert!(weak.upgrade().is_none(), "pixels outlived their last owner");
 }
+
+#[test]
+fn canvas_detaches_pixels_only_on_the_first_draw_while_a_tensor_holds_them() {
+    let pixels = vec![7; 3 * 2 * 3];
+    let original = pixels.as_ptr();
+    let frame = Image::from_rgb8(3, 2, pixels).unwrap();
+    let tensor = tensor::Tensor::from_shared_u8(frame.shared_rgb8().into_dyn());
+    let saved = tensor.shared_u8().unwrap();
+    assert_eq!(saved.shape(), &[2, 3, 3]);
+    assert_eq!(saved.as_ptr(), original);
+    let mut canvas = canvas::Canvas::new(Arc::new(frame));
+    assert_eq!(canvas.commit().unwrap().pixels().as_ptr(), original);
+
+    canvas.rectangle(0, 0, 1, 1).unwrap();
+    let detached = canvas.commit().unwrap().pixels().as_ptr();
+    assert_ne!(detached, original);
+    canvas.rectangle(2, 1, 1, 1).unwrap();
+    let drawn = canvas.commit().unwrap();
+    assert_eq!(drawn.pixels().as_ptr(), detached);
+    assert_eq!(&drawn.pixels()[..3], &[255; 3]);
+    assert_eq!(&drawn.pixels()[15..], &[255; 3]);
+    assert_eq!(saved.as_slice().unwrap(), &[7; 18]);
+
+    let restored = Image::from_shared_rgb8(saved.clone().into_dimensionality().unwrap()).unwrap();
+    drop(tensor);
+    assert_eq!(restored.pixels().as_ptr(), original);
+    assert_eq!(restored.pixels(), &[7; 18]);
+}

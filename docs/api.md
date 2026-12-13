@@ -7,7 +7,8 @@
 | `Volume` | `Volume.get(id)` | Класс со статическим методом выбора тома. Экземпляр предоставляет `get` и `find`. |
 | `Grabber` | `Grabber.builder()` | Чтение кадров из файла или RTSP. |
 | `Recorder` | `Recorder.builder()` | Запись кадров в файл или публикация в RTSP. |
-| `Image` | `Image.decode(bytes)` | Декодирование JPEG в кадр RGB8. |
+| `Image` | `Image.decode(bytes)`, `Image.fromTensor(tensor, {layout})` | Создание RGB8-кадра из JPEG или тензора. |
+| `Tensor` | `Tensor.fromShape(shape, options)`, `Tensor.fromTypedArray(values, shape)` | Неизменяемый многомерный массив на CPU. |
 | `Canvas` | `Canvas.builder()` | Обрезка, рамки и текст. |
 | `Codec` | `Codec.marshal(value)`, `Codec.unmarshal(bytes)` | Синхронное преобразование метаданных в JSON в UTF-8 и обратно. |
 | `Bytes` | `Bytes.copyFrom(view)` | Неизменяемый буфер байтов. |
@@ -53,6 +54,18 @@ for (const file of images) {
 
 `Image.decode(uint8Array)` синхронно создаёт кадр из JPEG. Свойства `width`, `height` и `format` доступны для чтения. Метод `image.encode("jpeg")` возвращает `Uint8Array`, пригодный для записи через `file.write()`. Он доступен и у кадра, полученного через канал.
 
+Вызов `image.toTensor()` возвращает `float32` формы `[1, 3, H, W]` со значениями RGB в диапазоне 0…255. Опция `layout: "NHWC"` задаёт форму `[1, H, W, 3]`. Параметры `width` и `height` по умолчанию равны размерам кадра. При их изменении используется ближайший сосед. `normalize: true` делит значения на 255 и доступен только для `float32`.
+
+```js
+const input = image.toTensor({width: 640, height: 640, normalize: true});
+const view = image.toTensor({dtype: "uint8", layout: "NCHW"});
+const frame = Image.fromTensor(view, {layout: "NCHW"});
+```
+
+При исходном размере `uint8` разделяет пиксели кадра для обоих порядков осей. Смена размера или типа создаёт плотный тензор в выбранном порядке.
+
+Метод `Image.fromTensor(tensor, {layout})` требует тензор `uint8` с одним изображением в батче и тремя RGB-каналами. Плотный диапазон HWC, включая срез целых строк со смещением, переходит в кадр с общим владением. Планарные данные и срезы с промежутками между строками упаковываются в один RGB8-буфер. [План преобразований](ai/tensor.md)
+
 ```js
 const canvas = Canvas.builder().setImage(image).build();
 const cropped = canvas.addModifier(new Canvas.CropModifier(x, y, width, height)).commit();
@@ -63,6 +76,19 @@ const cropped = canvas.addModifier(new Canvas.CropModifier(x, y, width, height))
 Методы `canvas.getWidth()` и `canvas.getHeight()` возвращают текущие размеры с учётом обрезки. Метод `canvas.addRectangle(x, y, width, height)` рисует белую рамку толщиной в один пиксель. Метод `canvas.addText(x, y, text)` рисует строку белым шрифтом DejaVu Sans Mono с масштабом 16 пикселей. Начало строки задаётся от левого верхнего угла. Выступающие за край части букв обрезаются.
 
 Оба метода принимают неотрицательные координаты в пикселях и округляют дробные значения вниз. Рамка должна целиком помещаться в кадр и занимать хотя бы один пиксель по каждой оси. Начало строки также должно находиться внутри кадра. Оба метода возвращают тот же Canvas. Операции применяются в порядке вызовов. Ранее полученные результаты `commit()` сохраняют свои пиксели.
+
+## Tensor
+
+`Tensor.fromShape(shape, {dtype = "float32"} = {})` создаёт нулевой тензор типа `float32` или `uint8`. Форма `[]` задаёт скаляр, ось длины 0 даёт пустой результат. `Tensor.fromTypedArray(values, shape)` копирует видимый диапазон `Float32Array` или `Uint8Array`. Число элементов должно совпасть с произведением размеров. Свойства `dtype` и `shape` доступны для чтения; каждый запрос `shape` возвращает отдельный массив.
+
+```js
+const t = Tensor.fromTypedArray(new Uint8Array([0, 1, 2, 3, 4, 5]), [2, 3]);
+const columns = t.slice([[0, 2], [1, 3]]);
+const flat = columns.transpose([1, 0]).reshape([4]);
+const values = flat.toTypedArray(); // Uint8Array [1, 4, 2, 5]
+```
+
+Метод `slice` принимает пару границ для каждой оси, правая граница исключается. Для `transpose(axes)` элемент `axes[i]` задаёт исходную ось, которая займёт позицию `i`. Оба метода разделяют хранилище с исходным тензором. `reshape` сохраняет логический порядок и при необходимости материализует элементы. `toTypedArray()` всегда возвращает независимую копию в порядке строк. Неверный тип аргумента вызывает `TypeError`, недопустимые размеры, диапазоны или перестановка осей — `RangeError`. [Реализация](../crates/runtime/src/bindings/tensor.rs)
 
 ## Bytes
 

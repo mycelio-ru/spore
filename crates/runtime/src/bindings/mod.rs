@@ -12,6 +12,7 @@ mod console;
 mod image;
 mod instance;
 mod message;
+mod tensor;
 use boa_engine::{Context, JsResult};
 pub(crate) use channel::{ChannelAccess, Registry};
 use tokio::sync::watch;
@@ -27,6 +28,7 @@ pub(crate) fn register(
     ctx.register_global_class::<grabber::Grabber>()?;
     ctx.register_global_class::<recorder::Recorder>()?;
     ctx.register_global_class::<image::Frame>()?;
+    ctx.register_global_class::<tensor::Tensor>()?;
     ctx.register_global_class::<canvas::Canvas>()?;
     ctx.register_global_class::<bytes::Bytes>()?;
     ctx.register_global_class::<codec::Codec>()?;

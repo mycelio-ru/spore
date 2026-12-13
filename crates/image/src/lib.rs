@@ -1,11 +1,10 @@
 use anyhow::{Result, ensure};
+use ndarray::ArcArray3;
 
 /// A packed RGB8 frame, shared between instances as `Arc<Image>`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Image {
-    width: u32,
-    height: u32,
-    pixels: Vec<u8>,
+    pixels: ArcArray3<u8>,
 }
 
 impl Image {
@@ -13,18 +12,38 @@ impl Image {
 
     pub fn from_rgb8(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self> {
         ensure!(width > 0 && height > 0, "frame dimensions must be positive");
-        let length = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|n| n.checked_mul(3));
+        let pixels = ArcArray3::from_shape_vec((height as usize, width as usize, 3), pixels)
+            .map_err(|_| anyhow::anyhow!("invalid pixel length for {width}x{height} RGB8 frame"))?;
+        Ok(Self { pixels })
+    }
+
+    /// Adopt a packed HWC view, including one starting partway through its allocation.
+    pub fn from_shared_rgb8(pixels: ArcArray3<u8>) -> Result<Self> {
+        ensure!(pixels.is_standard_layout(), "expected packed HWC RGB8");
+        Self::from_hwc_rgb8(pixels)
+    }
+
+    /// Share a packed HWC range, or pack strided RGB elements into one frame.
+    pub fn from_hwc_rgb8(pixels: ArcArray3<u8>) -> Result<Self> {
+        let (height, width, channels) = pixels.dim();
+        ensure!(width > 0 && height > 0, "frame dimensions must be positive");
         ensure!(
-            length == Some(pixels.len()),
-            "invalid pixel length for {width}x{height} RGB8 frame"
+            u32::try_from(width).is_ok() && u32::try_from(height).is_ok(),
+            "frame dimensions exceed u32"
         );
-        Ok(Self {
-            width,
-            height,
-            pixels,
-        })
+        ensure!(channels == 3, "expected three RGB channels");
+        if pixels.is_standard_layout() {
+            return Ok(Self { pixels });
+        }
+        let mut packed = Vec::new();
+        packed.try_reserve_exact(pixels.len())?;
+        packed.extend(pixels.iter().copied());
+        Self::from_rgb8(width as u32, height as u32, packed)
+    }
+
+    /// Return an owning HWC representation that shares this frame's pixels.
+    pub fn shared_rgb8(&self) -> ArcArray3<u8> {
+        self.pixels.clone()
     }
 
     pub fn decode_jpeg(bytes: &[u8]) -> Result<Self> {
@@ -37,8 +56,8 @@ impl Image {
         let mut bytes = Vec::new();
         image_codec::codecs::jpeg::JpegEncoder::new(&mut bytes).encode(
             self.pixels(),
-            self.width,
-            self.height,
+            self.width(),
+            self.height(),
             image_codec::ExtendedColorType::Rgb8,
         )?;
         Ok(bytes)
@@ -48,37 +67,55 @@ impl Image {
         ensure!(
             width > 0
                 && height > 0
-                && width <= self.width
-                && height <= self.height
-                && x <= self.width - width
-                && y <= self.height - height,
+                && width <= self.width()
+                && height <= self.height()
+                && x <= self.width() - width
+                && y <= self.height() - height,
             "crop outside image"
         );
         let mut pixels = Vec::with_capacity(width as usize * height as usize * 3);
+        let source = self.pixels();
         for row in y..y + height {
-            let start = (row as usize * self.width as usize + x as usize) * 3;
-            pixels.extend_from_slice(&self.pixels[start..start + width as usize * 3]);
+            let start = (row as usize * self.width() as usize + x as usize) * 3;
+            pixels.extend_from_slice(&source[start..start + width as usize * 3]);
         }
         Self::from_rgb8(width, height, pixels)
     }
 
     pub fn width(&self) -> u32 {
-        self.width
+        self.pixels.dim().1 as u32
     }
     pub fn height(&self) -> u32 {
-        self.height
+        self.pixels.dim().0 as u32
     }
     pub fn pixels_mut(&mut self) -> &mut [u8] {
-        &mut self.pixels
+        self.pixels.as_slice_mut().expect("packed HWC RGB8")
     }
     pub fn pixels(&self) -> &[u8] {
-        &self.pixels
+        self.pixels.as_slice().expect("packed HWC RGB8")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_rgb8_accepts_packed_offset_ranges_only() {
+        let pixels = ArcArray3::from_shape_vec((3, 4, 3), (0..36).collect()).unwrap();
+        let row = pixels.clone().slice_move(ndarray::s![1..2, .., ..]);
+        let frame = Image::from_shared_rgb8(row).unwrap();
+        assert_eq!((frame.width(), frame.height()), (4, 1));
+        assert_eq!(frame.pixels().as_ptr(), pixels.as_ptr().wrapping_add(12));
+        assert_eq!(frame.pixels(), &pixels.as_slice().unwrap()[12..24]);
+        assert!(
+            Image::from_shared_rgb8(pixels.clone().slice_move(ndarray::s![.., 1..3, ..])).is_err()
+        );
+        assert!(
+            Image::from_shared_rgb8(pixels.clone().slice_move(ndarray::s![.., .., ..2])).is_err()
+        );
+        assert!(Image::from_shared_rgb8(pixels.slice_move(ndarray::s![0..0, .., ..])).is_err());
+    }
 
     #[test]
     fn rejects_invalid_rgb8_dimensions_and_lengths() {

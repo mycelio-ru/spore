@@ -1,3 +1,5 @@
+mod tensor_conversion;
+
 use boa_engine::{
     Context, JsArgs, JsData, JsNativeError, JsObject, JsResult, JsValue, NativeFunction,
     class::{Class, ClassBuilder},
@@ -42,6 +44,16 @@ impl Class for Frame {
                     wrap(Arc::new(frame), ctx)
                 }),
             )
+            .static_method(
+                js_string!("fromTensor"),
+                2,
+                NativeFunction::from_fn_ptr(tensor_conversion::from_tensor),
+            )
+            .method(
+                js_string!("toTensor"),
+                0,
+                NativeFunction::from_fn_ptr(tensor_conversion::to_tensor),
+            )
             .method(
                 js_string!("encode"),
                 1,
@@ -63,7 +75,9 @@ impl Class for Frame {
     }
 
     fn data_constructor(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<Self> {
-        Err(JsNativeError::typ().with_message("use Image.decode").into())
+        Err(JsNativeError::typ()
+            .with_message("use Image.decode or Image.fromTensor")
+            .into())
     }
 
     fn object_constructor(
