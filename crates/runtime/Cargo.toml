@@ -9,6 +9,7 @@ anyhow.workspace = true
 boa_engine.workspace = true
 boa_gc.workspace = true
 channel = { path = "../channel" }
+canvas = { path = "../canvas" }
 image = { path = "../image" }
 futures-util.workspace = true
 serde.workspace = true

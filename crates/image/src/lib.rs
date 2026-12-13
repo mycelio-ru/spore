@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 
 /// A packed RGB8 frame, shared between instances as `Arc<Image>`.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Image {
     width: u32,
     height: u32,
@@ -67,6 +67,9 @@ impl Image {
     }
     pub fn height(&self) -> u32 {
         self.height
+    }
+    pub fn pixels_mut(&mut self) -> &mut [u8] {
+        &mut self.pixels
     }
     pub fn pixels(&self) -> &[u8] {
         &self.pixels

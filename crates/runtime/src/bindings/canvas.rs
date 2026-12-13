@@ -73,13 +73,7 @@ fn builder(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
                     .0
                     .clone()
                     .ok_or_else(|| JsNativeError::typ().with_message("setImage required"))?;
-                let region = Crop {
-                    x: 0,
-                    y: 0,
-                    width: frame.width(),
-                    height: frame.height(),
-                };
-                Ok(Canvas::from_data(Canvas { frame, region }, ctx)?.into())
+                Ok(Canvas::from_data(Canvas(canvas::Canvas::new(frame)), ctx)?.into())
             }),
             js_string!("build"),
             0,
@@ -96,10 +90,31 @@ fn invalid_canvas() -> JsNativeError {
 }
 
 #[derive(Trace, Finalize, JsData)]
-pub(super) struct Canvas {
-    #[unsafe_ignore_trace]
-    frame: Arc<Image>,
-    region: Crop,
+pub(super) struct Canvas(#[unsafe_ignore_trace] canvas::Canvas);
+
+fn with_canvas<T>(
+    this: &JsValue,
+    f: impl FnOnce(&mut canvas::Canvas) -> anyhow::Result<T>,
+) -> JsResult<T> {
+    let object = this.as_object().ok_or_else(invalid_canvas)?;
+    let mut canvas = object.downcast_mut::<Canvas>().ok_or_else(invalid_canvas)?;
+    f(&mut canvas.0).map_err(|error| {
+        JsNativeError::range()
+            .with_message(error.to_string())
+            .into()
+    })
+}
+
+fn pixel(args: &[JsValue], index: usize) -> JsResult<u32> {
+    args.get_or_undefined(index)
+        .as_number()
+        .filter(|v| (0.0..=u32::MAX as f64).contains(v))
+        .map(|v| v.floor() as u32)
+        .ok_or_else(|| {
+            JsNativeError::range()
+                .with_message("expected nonnegative pixel coordinate or size")
+                .into()
+        })
 }
 
 impl Class for Canvas {
@@ -130,22 +145,52 @@ impl Class for Canvas {
                         .ok_or_else(|| {
                             JsNativeError::typ().with_message("expected CropModifier")
                         })?;
-                    let object = this.as_object().ok_or_else(invalid_canvas)?;
-                    let mut canvas = object.downcast_mut::<Canvas>().ok_or_else(invalid_canvas)?;
-                    let region = &mut canvas.region;
-                    if crop.width > region.width
-                        || crop.height > region.height
-                        || crop.x > region.width - crop.width
-                        || crop.y > region.height - crop.height
-                    {
-                        return Err(JsNativeError::range()
-                            .with_message("crop outside image")
-                            .into());
-                    }
-                    region.x += crop.x;
-                    region.y += crop.y;
-                    region.width = crop.width;
-                    region.height = crop.height;
+                    with_canvas(this, |canvas| {
+                        canvas.crop(crop.x, crop.y, crop.width, crop.height)
+                    })?;
+                    Ok(this.clone())
+                }),
+            )
+            .method(
+                js_string!("getWidth"),
+                0,
+                NativeFunction::from_fn_ptr(|this, _, _| {
+                    Ok(with_canvas(this, |canvas| Ok(canvas.width()))?.into())
+                }),
+            )
+            .method(
+                js_string!("getHeight"),
+                0,
+                NativeFunction::from_fn_ptr(|this, _, _| {
+                    Ok(with_canvas(this, |canvas| Ok(canvas.height()))?.into())
+                }),
+            )
+            .method(
+                js_string!("addRectangle"),
+                4,
+                NativeFunction::from_fn_ptr(|this, args, _| {
+                    let (x, y, w, h) = (
+                        pixel(args, 0)?,
+                        pixel(args, 1)?,
+                        pixel(args, 2)?,
+                        pixel(args, 3)?,
+                    );
+                    with_canvas(this, |canvas| canvas.rectangle(x, y, w, h))?;
+                    Ok(this.clone())
+                }),
+            )
+            .method(
+                js_string!("addText"),
+                3,
+                NativeFunction::from_fn_ptr(|this, args, _| {
+                    let (x, y) = (pixel(args, 0)?, pixel(args, 1)?);
+                    let text = args
+                        .get_or_undefined(2)
+                        .as_string()
+                        .ok_or_else(|| JsNativeError::typ().with_message("expected text string"))?
+                        .to_std_string()
+                        .map_err(|_| JsNativeError::typ().with_message("invalid Unicode text"))?;
+                    with_canvas(this, |canvas| canvas.text(x, y, &text))?;
                     Ok(this.clone())
                 }),
             )
@@ -153,19 +198,7 @@ impl Class for Canvas {
                 js_string!("commit"),
                 0,
                 NativeFunction::from_fn_ptr(|this, _, ctx| {
-                    let object = this.as_object().ok_or_else(invalid_canvas)?;
-                    let canvas = object.downcast_ref::<Canvas>().ok_or_else(invalid_canvas)?;
-                    let region = &canvas.region;
-                    if region.width == canvas.frame.width()
-                        && region.height == canvas.frame.height()
-                    {
-                        return wrap(canvas.frame.clone(), ctx);
-                    }
-                    let frame = canvas
-                        .frame
-                        .crop(region.x, region.y, region.width, region.height)
-                        .map_err(|e| JsNativeError::range().with_message(e.to_string()))?;
-                    wrap(Arc::new(frame), ctx)
+                    wrap(with_canvas(this, canvas::Canvas::commit)?, ctx)
                 }),
             );
         Ok(())
@@ -175,5 +208,55 @@ impl Class for Canvas {
         Err(JsNativeError::typ()
             .with_message("use Canvas.builder")
             .into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boa_engine::Source;
+
+    #[test]
+    fn commits_ordered_annotations_without_changing_shared_frames() -> JsResult<()> {
+        let ctx = &mut Context::default();
+        ctx.register_global_class::<super::super::image::Frame>()?;
+        ctx.register_global_class::<Canvas>()?;
+        let source = Arc::new(Image::from_rgb8(48, 32, vec![7; 48 * 32 * 3]).unwrap());
+        let frame = wrap(source.clone(), ctx)?;
+        ctx.register_global_property(js_string!("frame"), frame, Attribute::empty())?;
+        let result = ctx.eval(Source::from_bytes(
+            r#"
+            const c = Canvas.builder().setImage(frame).build();
+            const other = Canvas.builder().setImage(frame).build();
+            c.addRectangle(2.9, 3.2, 36, 24).addModifier(new Canvas.CropModifier(2, 3, 36, 24));
+            if (c.getWidth() !== 36 || c.getHeight() !== 24) throw Error("crop dimensions");
+            const beforeText = c.commit();
+            try { c.addRectangle(35, 23, 2, 2); throw Error("accepted invalid bounds"); }
+            catch (e) { if (!(e instanceof RangeError)) throw e; }
+            c.addText(3, 2, "Я");
+            c.commit()
+        "#,
+        ))?;
+        let annotated = snapshot(&result).unwrap();
+        let outline = snapshot(&ctx.eval(Source::from_bytes("beforeText"))?).unwrap();
+        assert_eq!((annotated.width(), annotated.height()), (36, 24));
+        let mut glyph_pixels = 0;
+        for y in 0..24 {
+            for x in 0..36 {
+                let i = (36 * y + x) * 3;
+                let border = x == 0 || y == 0 || x == 35 || y == 23;
+                let expected = if border { 255 } else { 7 };
+                assert_eq!(outline.pixels()[i..i + 3], [expected; 3]);
+                if annotated.pixels()[i] != expected {
+                    assert!(x >= 3 && y >= 2 && !border);
+                    glyph_pixels += 1;
+                }
+            }
+        }
+        assert!(glyph_pixels > 0);
+        let untouched = snapshot(&ctx.eval(Source::from_bytes("other.commit()"))?).unwrap();
+        assert!(Arc::ptr_eq(&source, &untouched));
+        assert!(source.pixels().iter().all(|&value| value == 7));
+        Ok(())
     }
 }
