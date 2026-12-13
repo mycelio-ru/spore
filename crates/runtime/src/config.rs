@@ -1,3 +1,6 @@
+mod model;
+pub use model::{ModelConfig, ModelEngine, ModelProvider};
+
 use crate::instance::{InstanceGroup, Scale};
 use crate::module::Module;
 use crate::scheduler::RestartConfig;
@@ -40,6 +43,7 @@ pub struct ConfigFile {
     instance: Vec<GroupConfig>,
     channel: Vec<ChannelConfig>,
     volume: Vec<VolumeConfig>,
+    model: Vec<model::ModelDeclaration>,
 }
 
 #[derive(Default, Deserialize)]
@@ -75,6 +79,7 @@ pub struct FsVolume {
 }
 
 pub struct Config {
+    pub models: BTreeMap<String, ModelConfig>,
     pub volumes: BTreeMap<String, FsVolume>,
     pub module_dir: PathBuf,
     pub modules: BTreeMap<String, Arc<Module>>,
@@ -178,6 +183,7 @@ impl ConfigFile {
             );
         }
         Ok(Config {
+            models: model::resolve(self.model, config_dir)?,
             volumes,
             module_dir,
             modules,

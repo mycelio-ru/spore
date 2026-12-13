@@ -42,7 +42,14 @@ fn instance(
         id: group.new_instance().id,
         channels,
     };
-    Executor::new(root(), group, stop, access, Default::default())
+    Executor::new(
+        root(),
+        group,
+        stop,
+        access,
+        Default::default(),
+        Default::default(),
+    )
 }
 
 async fn exchange(receiver: &str) -> anyhow::Result<()> {

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+cuda = ["inference/cuda"]
+
 [dependencies]
 anyhow.workspace = true
 boa_engine.workspace = true
@@ -11,6 +14,7 @@ boa_gc.workspace = true
 channel = { path = "../channel" }
 canvas = { path = "../canvas" }
 image = { path = "../image" }
+inference = { path = "../inference" }
 tensor = { path = "../tensor" }
 media = { path = "../media" }
 ndarray.workspace = true

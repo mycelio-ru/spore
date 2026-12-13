@@ -18,7 +18,8 @@ while (Instance.isRunning()) {
         break
     }
 
-    for (let detection of yolo.detect(inputImage).filter((d) => [Class.Car, Class.Truck].includes(d.getClass()) && d.getConfidence() >= minConfidence)) {
+    const detections = await yolo.detect(inputImage, minConfidence)
+    for (let detection of detections.filter(d => [Class.Car, Class.Truck].includes(d.getClass()))) {
         let detectionImage = Canvas
             .builder()
             .setImage(inputImage)

@@ -5,7 +5,7 @@ mod loader;
 #[cfg(test)]
 mod tests;
 
-use crate::{bindings, instance::InstanceGroup};
+use crate::{bindings, instance::InstanceGroup, models::ModelRegistry};
 use anyhow::{Context as _, Result, anyhow};
 use boa_engine::{Context, Module, Source};
 use jobs::Jobs;
@@ -26,6 +26,7 @@ impl Executor {
         stop: watch::Receiver<bool>,
         access: bindings::ChannelAccess,
         volumes: bindings::Volumes,
+        models: ModelRegistry,
     ) -> Result<Self> {
         let root = root
             .join(".")
@@ -44,7 +45,7 @@ impl Executor {
             .job_executor(jobs.clone())
             .build()
             .map_err(|e| anyhow!("{e}"))?;
-        bindings::register(&mut ctx, &group.vars, stop, access, volumes)
+        bindings::register(&mut ctx, &group.vars, stop, access, volumes, models)
             .map_err(|e| e.into_erased(&mut ctx))?;
         let path = group
             .module

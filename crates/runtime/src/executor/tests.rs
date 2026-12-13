@@ -173,6 +173,7 @@ async fn named_fields_survive_three_instances_without_copying() -> anyhow::Resul
                 channels: channels.clone(),
             },
             Default::default(),
+            Default::default(),
         )
         .map_err(|e| e.into_erased(&mut executor.ctx))?;
         tokio::time::timeout(Duration::from_secs(5), executor.run()).await??;
@@ -205,3 +206,53 @@ async fn named_fields_survive_three_instances_without_copying() -> anyhow::Resul
     assert!(pixels.upgrade().is_none());
     Ok(())
 }
+
+#[test]
+fn executors_share_sessions_by_model_id() -> Result<()> {
+    use crate::{config::ConfigFile, models::load_models};
+    use std::sync::Arc;
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inference");
+    let mut config =
+        toml::from_str::<ConfigFile>(include_str!("../../../../examples/inference/config.toml"))?
+            .resolve(&dir)?;
+    let extra = crate::config::ModelConfig {
+        engine: crate::config::ModelEngine::OnnxRuntime,
+        path: config.models["double_cpu"].path.clone(),
+        provider: crate::config::ModelProvider::Cpu,
+    };
+    config.models.insert("independent".into(), extra);
+    let registry = load_models(&config.models)?;
+    let group = &config.groups["cpu"];
+    let (_stop, signal) = watch::channel(false);
+    let new_instance = || {
+        Executor::new(
+            &config.module_dir,
+            group,
+            signal.clone(),
+            bindings::ChannelAccess {
+                id: group.new_instance().id,
+                channels: Default::default(),
+            },
+            Default::default(),
+            registry.clone(),
+        )
+    };
+    let first = new_instance()?;
+    let second = new_instance()?;
+    let first_models = first.ctx.get_data::<ModelRegistry>().unwrap();
+    let second_models = second.ctx.get_data::<ModelRegistry>().unwrap();
+    assert!(Rc::ptr_eq(first_models, second_models));
+    assert_eq!(registry.len(), 2);
+    assert!(Arc::ptr_eq(
+        &first_models["double_cpu"],
+        &second_models["double_cpu"]
+    ));
+    assert!(!Arc::ptr_eq(
+        &first_models["double_cpu"],
+        &first_models["independent"]
+    ));
+    Ok(())
+}
+
+mod model;

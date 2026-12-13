@@ -25,9 +25,9 @@ impl Layout {
     }
 }
 
-fn dimension(value: JsValue, default: u32) -> JsResult<u32> {
-    if value.is_undefined() {
-        return Ok(default);
+pub(super) fn dimension(value: JsValue, default: Option<u32>) -> JsResult<u32> {
+    if let Some(size) = default.filter(|_| value.is_undefined()) {
+        return Ok(size);
     }
     u32::try_from(index(value)?)
         .ok()
@@ -60,8 +60,8 @@ pub(super) fn to_tensor(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> 
     } else {
         Layout::parse(layout)?
     };
-    let width = dimension(option(js_string!("width"))?, frame.width())?;
-    let height = dimension(option(js_string!("height"))?, frame.height())?;
+    let width = dimension(option(js_string!("width"))?, Some(frame.width()))?;
+    let height = dimension(option(js_string!("height"))?, Some(frame.height()))?;
     let normalize = option(js_string!("normalize"))?;
     let normalize = if normalize.is_undefined() {
         false

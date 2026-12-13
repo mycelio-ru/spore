@@ -4,6 +4,9 @@ version = { workspace = true }
 edition = { workspace = true }
 publish = false
 
+[features]
+cuda = ["server/cuda"]
+
 [dependencies]
 server = { path = "../server" }
 clap = { workspace = true }

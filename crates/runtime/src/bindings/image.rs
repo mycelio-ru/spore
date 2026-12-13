@@ -1,3 +1,4 @@
+mod letterbox;
 mod tensor_conversion;
 
 use boa_engine::{
@@ -53,6 +54,11 @@ impl Class for Frame {
                 js_string!("toTensor"),
                 0,
                 NativeFunction::from_fn_ptr(tensor_conversion::to_tensor),
+            )
+            .method(
+                js_string!("toLetterboxTensor"),
+                2,
+                NativeFunction::from_fn_ptr(letterbox::to_tensor),
             )
             .method(
                 js_string!("encode"),

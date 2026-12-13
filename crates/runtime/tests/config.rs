@@ -117,3 +117,60 @@ fn rejects_duplicate_volumes_and_unimplemented_backends() {
         assert!(resolve(&config).is_err());
     }
 }
+
+#[test]
+fn resolves_models_by_id_without_opening_weights_or_devices() {
+    use runtime::config::{ModelEngine, ModelProvider};
+
+    assert!(resolve(GROUPS).unwrap().models.is_empty());
+    let declaration = "[[model]]\nid='cpu'\nengine='onnxruntime'\npath='weights/double.onnx'\n";
+    let config = resolve(&format!(
+        "{GROUPS}{declaration}{}provider='cuda'\n{}provider='cuda'\ndevice_id=3",
+        declaration.replace("'cpu'", "'gpu'"),
+        declaration.replace("'cpu'", "'gpu3'"),
+    ))
+    .unwrap();
+    let cpu = &config.models["cpu"];
+    assert_eq!(cpu.engine, ModelEngine::OnnxRuntime);
+    assert_eq!(cpu.provider, ModelProvider::Cpu);
+    assert_eq!(cpu.path, Path::new("deployment/weights/double.onnx"));
+    assert_eq!(config.models["gpu"].path, cpu.path);
+    assert_eq!(
+        config.models["gpu"].provider,
+        ModelProvider::Cuda { device_id: 0 }
+    );
+    assert_eq!(
+        config.models["gpu3"].provider,
+        ModelProvider::Cuda { device_id: 3 }
+    );
+}
+
+#[test]
+fn rejects_invalid_model_declarations() {
+    let valid = "[[model]]\nid='test'\nengine='onnxruntime'\npath='net.onnx'\n";
+    for (source, message) in [
+        (valid.repeat(2), "duplicate model 'test'"),
+        (valid.replace("'test'", "''"), "model id must be nonempty"),
+        (valid.replace("'net.onnx'", "''"), "path must be nonempty"),
+        (valid.replace("onnxruntime", "other"), "unknown variant"),
+        (
+            format!("{valid}provider='other'"),
+            "unknown provider 'other'",
+        ),
+        (
+            format!("{valid}device_id=0"),
+            "device_id requires provider 'cuda'",
+        ),
+        (
+            format!("{valid}provider='cpu'\ndevice_id=1"),
+            "device_id requires provider 'cuda'",
+        ),
+        (
+            format!("{valid}provider='cuda'\ndevice_id=-1"),
+            "device_id must be nonnegative",
+        ),
+    ] {
+        let error = resolve(&source).err().expect("invalid model configuration");
+        assert!(error.to_string().contains(message), "{error}");
+    }
+}

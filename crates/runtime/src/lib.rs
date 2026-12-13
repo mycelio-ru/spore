@@ -2,6 +2,7 @@ mod bindings;
 pub mod config;
 mod executor;
 pub mod instance;
+mod models;
 pub mod module;
 pub mod scheduler;
 
@@ -42,6 +43,7 @@ impl Runtime {
 
     pub async fn run(self, mut stop: watch::Receiver<bool>) -> Result<()> {
         let config = &self.config;
+        let models = models::load_models(&config.models)?;
         let volumes = config
             .volumes
             .iter()
@@ -76,10 +78,11 @@ impl Runtime {
                     channels: self.channels.clone(),
                 };
                 let volumes = volumes.clone();
+                let models = models.clone();
                 active.push(async move {
                     info!(id = ?instance.id, group = %group.id, "Starting instance");
                     let result = async {
-                        Executor::new(&config.module_dir, group, stop, access, volumes)?
+                        Executor::new(&config.module_dir, group, stop, access, volumes, models)?
                             .run()
                             .await
                     }

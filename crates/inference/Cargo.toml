@@ -1,0 +1,20 @@
+[package]
+name = "inference"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+cuda = ["ort/cuda"]
+
+[dependencies]
+anyhow.workspace = true
+libloading = "0.9"
+ndarray.workspace = true
+once_cell = "1"
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["load-dynamic", "api-23", "ndarray"] }
+tensor = { path = "../tensor" }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,25 @@
+[logging]
+level = "info"
+
+[runtime]
+module_dir = "./src"
+
+[[model]]
+id = "double_cpu"
+engine = "onnxruntime"
+provider = "cpu"
+path = "./model/double.onnx"
+
+[[module]]
+name = "check"
+entrypoint = "check.js"
+
+[[instance]]
+id = "cpu"
+module = "check"
+[[instance.vars]]
+model = "double_cpu"
+[[instance.scheduler]]
+min = 2
+max = 2
+restart = { policy = "never" }

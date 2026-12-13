@@ -225,3 +225,159 @@ throw Error("abort this instance");
     assert!(!failed.exists());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
 }
+
+#[tokio::test]
+async fn unusable_onnx_library_returns_a_startup_error() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inference");
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing-runtime");
+    let invalid = dir.path().join("invalid-runtime");
+    std::fs::write(&invalid, b"not a shared library").unwrap();
+    for path in [missing, invalid] {
+        let run = tokio::time::timeout(
+            Duration::from_secs(10),
+            Command::new(env!("CARGO_BIN_EXE_spore"))
+                .kill_on_drop(true)
+                .current_dir(&example)
+                .env("ORT_DYLIB_PATH", &path)
+                .arg("serve")
+                .output(),
+        )
+        .await
+        .expect("ONNX Runtime initialization hung")
+        .unwrap();
+        let error = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.code().is_some_and(|code| code != 0), "{error}");
+        assert!(
+            error.contains("double_cpu") && error.contains(path.to_str().unwrap()),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cpu_inference_example_checks_both_inputs_in_two_instances() {
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inference/config.toml");
+    let output = serve(config.to_str().unwrap()).await;
+    let log = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{log}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(log.matches("Loaded CPU model").count(), 1, "{log}");
+    for message in [
+        "double_cpu/dense: 2, 4, 6",
+        "double_cpu/column: 6, -4, 1",
+        "Instance completed",
+    ] {
+        assert_eq!(log.matches(message).count(), 2, "{log}");
+    }
+}
+
+#[tokio::test]
+async fn unavailable_cuda_device_fails_before_an_idle_group_starts() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inference");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        example.join("model/double.onnx"),
+        dir.path().join("double.onnx"),
+    )
+    .unwrap();
+    std::fs::copy(example.join("src/check.js"), dir.path().join("check.js")).unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        r#"
+[logging]
+level = "info"
+[[model]]
+id = "missing_gpu"
+engine = "onnxruntime"
+provider = "cuda"
+device_id = 32767
+path = "double.onnx"
+[[module]]
+name = "check"
+entrypoint = "check.js"
+[[instance]]
+id = "idle"
+module = "check"
+[[instance.scheduler]]
+min = 0
+max = 1
+"#,
+    )
+    .unwrap();
+    let run = serve(config.to_str().unwrap()).await;
+    let error = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.code().is_some_and(|code| code != 0), "{error}");
+    for detail in ["missing_gpu", "double.onnx", "CUDA", "device_id=32767"] {
+        assert!(error.contains(detail), "{error}");
+    }
+    assert!(!String::from_utf8_lossy(&run.stdout).contains("Starting instance"));
+}
+
+#[tokio::test]
+async fn model_loading_is_atomic_even_for_idle_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inference/model/double.onnx");
+    std::fs::copy(fixture, dir.path().join("double.onnx")).unwrap();
+    std::fs::write(
+        dir.path().join("main.js"),
+        "console.log('model startup marker');",
+    )
+    .unwrap();
+    for (min, second_path) in [(0, "missing.onnx"), (1, "missing.onnx"), (2, "double.onnx")] {
+        std::fs::write(
+            &config,
+            format!(
+                r#"
+[logging]
+level = "info"
+[[model]]
+id = "a"
+engine = "onnxruntime"
+path = "double.onnx"
+[[model]]
+id = "b"
+engine = "onnxruntime"
+path = "{second_path}"
+[[module]]
+name = "worker"
+entrypoint = "main.js"
+[[instance]]
+id = "worker"
+module = "worker"
+[[instance.scheduler]]
+min = {min}
+max = 2
+"#
+            ),
+        )
+        .unwrap();
+        let output = serve(config.to_str().unwrap()).await;
+        let log = String::from_utf8_lossy(&output.stdout);
+        let error = String::from_utf8_lossy(&output.stderr);
+        if second_path == "missing.onnx" {
+            assert!(output.status.code().is_some_and(|code| code != 0));
+            assert!(
+                error.contains("model 'b'")
+                    && error.contains("missing.onnx")
+                    && error.contains("does not exist"),
+                "{error}"
+            );
+            assert_eq!(log.matches("Loaded CPU model").count(), 1, "{log}");
+            assert!(
+                !log.contains("Starting instance") && !log.contains("model startup marker"),
+                "{log}"
+            );
+        } else {
+            assert!(output.status.success(), "{error}");
+            assert_eq!(log.matches("Loaded CPU model").count(), 2, "{log}");
+            assert_eq!(log.matches("model startup marker").count(), 2, "{log}");
+        }
+    }
+}

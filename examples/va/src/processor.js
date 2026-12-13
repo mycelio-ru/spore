@@ -18,10 +18,12 @@ let licensePlateTextMinConfidence = Instance.getVar("license_plate_text_min_conf
 /**
  *
  * @param {Image} image
- * @returns {Generator<LegalPlateDetection, void, *>}
+ * @returns {Promise<LegalPlateDetection[]>}
  */
-function* resolvePlateDetections(image) {
-    for (let detection of yolo.detect(image).filter((d) => d.getClass() === Class.LicensePlate && d.getConfidence() >= licensePlateMinConfidence)) {
+async function resolvePlateDetections(image) {
+    const plates = []
+    const detections = await yolo.detect(image, licensePlateMinConfidence)
+    for (let detection of detections.filter(d => d.getClass() === Class.LicensePlate)) {
         let plateImage = Canvas
             .builder()
             .setImage(image)
@@ -37,7 +39,7 @@ function* resolvePlateDetections(image) {
             .commit()
 
         for (let prediction of paddleOCR.predict(plateImage).filter((p) => p.getConfidence() >= licensePlateTextMinConfidence)) {
-            yield new LegalPlateDetection()
+            plates.push(new LegalPlateDetection()
                 .setBoundingBox(
                     new BoundingBox(
                         prediction.getX(),
@@ -47,9 +49,10 @@ function* resolvePlateDetections(image) {
                     )
                 )
                 .setConfidence(prediction.getConfidence())
-                .setImage(plateImage)
+                .setImage(plateImage))
         }
     }
+    return plates
 }
 
 while (Instance.isRunning()) {
@@ -62,7 +65,7 @@ while (Instance.isRunning()) {
      */
     let detection = decodeDetection(message)
 
-    detection.addChildren(resolvePlateDetections(detection.getImage()).toArray())
+    detection.addChildren(await resolvePlateDetections(detection.getImage()))
 
     let suggestion = vehicleRegistry.getBestSuggestion(detection)
 
