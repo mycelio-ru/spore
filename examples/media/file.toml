@@ -1,0 +1,39 @@
+[logging]
+level = "info"
+
+[runtime]
+module_dir = "./src"
+
+[[channel]]
+id = "frames"
+capacity = 1
+policy = "block"
+
+[[module]]
+name = "capture"
+entrypoint = "capture.js"
+
+[[module]]
+name = "publish"
+entrypoint = "publish.js"
+
+[[instance]]
+id = "reader"
+module = "capture"
+[[instance.vars]]
+camera_url = "input.mkv"
+[[instance.scheduler]]
+min = 1
+max = 1
+restart = { policy = "never" }
+
+[[instance]]
+id = "writer"
+module = "publish"
+[[instance.vars]]
+publish_url = "output.mkv"
+consumer_delay_ms = 80
+[[instance.scheduler]]
+min = 1
+max = 1
+restart = { policy = "never" }

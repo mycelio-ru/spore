@@ -11,6 +11,8 @@ boa_gc.workspace = true
 channel = { path = "../channel" }
 canvas = { path = "../canvas" }
 image = { path = "../image" }
+media = { path = "../media" }
+url = "2"
 futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true

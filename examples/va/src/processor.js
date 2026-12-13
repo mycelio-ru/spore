@@ -53,11 +53,14 @@ function* resolvePlateDetections(image) {
 }
 
 while (Instance.isRunning()) {
+    const message = await vehicleChannel.recv()
+    if (message.getField("metadata") === undefined) break
+
     /**
      *
      * @type {VehicleDetection}
      */
-    let detection = decodeDetection(await vehicleChannel.recv())
+    let detection = decodeDetection(message)
 
     detection.addChildren(resolvePlateDetections(detection.getImage()).toArray())
 

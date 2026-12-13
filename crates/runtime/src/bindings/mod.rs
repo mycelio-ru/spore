@@ -1,3 +1,7 @@
+mod grabber;
+mod media;
+mod recorder;
+pub(crate) use media::Sessions;
 mod bytes;
 mod codec;
 mod volume;
@@ -19,6 +23,9 @@ pub(crate) fn register(
     access: ChannelAccess,
     volumes: Volumes,
 ) -> JsResult<()> {
+    ctx.insert_data(std::cell::RefCell::new(Sessions::default()));
+    ctx.register_global_class::<grabber::Grabber>()?;
+    ctx.register_global_class::<recorder::Recorder>()?;
     ctx.register_global_class::<image::Frame>()?;
     ctx.register_global_class::<canvas::Canvas>()?;
     ctx.register_global_class::<bytes::Bytes>()?;

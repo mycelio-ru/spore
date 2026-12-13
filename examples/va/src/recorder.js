@@ -14,21 +14,27 @@ let drawer = new Drawer()
 let vehicleRegistry = new Registry("")
 let prevTime
 
-while (Instance.isRunning()) {
-    prevTime = Time.now()
+try {
+    while (Instance.isRunning()) {
+        prevTime = Time.now()
 
-    let image = (await recorderChannel.recv()).getField("frame")
+        let image = (await recorderChannel.recv()).getField("frame")
 
-    let canvas = Canvas
-        .builder()
-        .setImage(image)
-        .build()
+        if (image === undefined) break
 
-    drawer.addDrawables(
-        vehicleRegistry
-            .getVehiclesDetectedSince(prevTime)
-            .map((vehicle) => vehicle.toDrawable(vehicleRegistry.getLastDetection(vehicle.getId())))
-    )
+        let canvas = Canvas
+            .builder()
+            .setImage(image)
+            .build()
 
-    recorder.record(drawer.draw(canvas).commit())
+        drawer.addDrawables(
+            vehicleRegistry
+                .getVehiclesDetectedSince(prevTime)
+                .map((vehicle) => vehicle.toDrawable(vehicleRegistry.getLastDetection(vehicle.getId())))
+        )
+
+        await recorder.record(drawer.draw(canvas).commit())
+    }
+} finally {
+    await recorder.close()
 }

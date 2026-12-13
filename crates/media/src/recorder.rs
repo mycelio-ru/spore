@@ -1,0 +1,269 @@
+use ffmpeg_sidecar::command::FfmpegCommand;
+use std::ffi::OsStr;
+
+/// Encode the probe's RGB frame to Matroska or publish it over RTSP/TCP.
+pub fn probe(output: &OsStr, encoder: &OsStr) -> FfmpegCommand {
+    let mut cmd = super::ffmpeg();
+    cmd.args([
+        "-n",
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "rgb24",
+        "-video_size",
+        "64x48",
+        "-framerate",
+        "1",
+        "-i",
+        "pipe:0",
+        "-c:v",
+    ])
+    .arg(encoder)
+    .args(["-pix_fmt", "yuv420p"]);
+    if output.as_encoded_bytes().starts_with(b"rtsp://") {
+        cmd.args(["-rtsp_transport", "tcp", "-f", "rtsp"]);
+    } else {
+        cmd.args(["-f", "matroska"]);
+    }
+    cmd.arg(output);
+    cmd
+}
+
+use anyhow::{Context, Result, bail, ensure};
+use image::Image;
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    process::{ChildStdin, Stdio},
+    sync::Arc,
+};
+use tempfile::NamedTempFile;
+
+pub const DEFAULT_FPS: u32 = 25;
+
+enum State {
+    Idle,
+    Writing(Session),
+    Closed,
+    Failed(String),
+}
+
+/// Blocking CFR H.264/Matroska file writer. Call close() to publish the recording.
+enum Destination {
+    File(PathBuf),
+    Rtsp(String),
+}
+
+pub struct Recorder {
+    output: Destination,
+    interrupt: crate::Interrupt,
+    fps: u32,
+    state: State,
+}
+
+struct Session {
+    encoder: crate::process::Process,
+    stdin: Option<ChildStdin>,
+    file: Option<NamedTempFile>,
+    dimensions: (u32, u32),
+}
+
+impl Session {
+    fn start(
+        output: &Destination,
+        interrupt: &crate::Interrupt,
+        fps: u32,
+        dimensions: (u32, u32),
+    ) -> Result<Self> {
+        let (w, h) = dimensions;
+        let format = if w.is_multiple_of(2) && h.is_multiple_of(2) {
+            "yuv420p"
+        } else {
+            "yuv444p"
+        };
+        let mut cmd = super::ffmpeg();
+        cmd.args([
+            "-xerror",
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "rgb24",
+            "-video_size",
+            &format!("{w}x{h}"),
+            "-framerate",
+            &fps.to_string(),
+            "-i",
+            "pipe:0",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            format,
+        ]);
+        let file = match output {
+            Destination::File(path) => {
+                ensure!(!path.try_exists()?, "record output already exists");
+                let file =
+                    NamedTempFile::new_in(path.parent().context("missing output directory")?)
+                        .context("create recording in output directory")?;
+                cmd.args(["-f", "matroska", "-fd", "1", "fd:"]);
+                cmd.as_inner_mut()
+                    .stdout(file.as_file().try_clone()?)
+                    .stderr(Stdio::inherit());
+                Some(file)
+            }
+            Destination::Rtsp(url) => {
+                cmd.args([
+                    "-preset",
+                    "ultrafast",
+                    "-tune",
+                    "zerolatency",
+                    "-g",
+                    &fps.to_string(),
+                    "-rtsp_transport",
+                    "tcp",
+                    "-f",
+                    "rtsp",
+                ])
+                .arg(url);
+                cmd.as_inner_mut()
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                None
+            }
+        };
+        let mut child = cmd.as_inner_mut().spawn().context("start FFmpeg encoder")?;
+        Ok(Self {
+            stdin: child.stdin.take(),
+            encoder: interrupt.attach(child)?,
+            file,
+            dimensions,
+        })
+    }
+}
+
+impl Recorder {
+    pub fn new(path: impl AsRef<Path>) -> Result<Self> {
+        Self::with_frame_rate(path, DEFAULT_FPS)
+    }
+
+    pub fn with_frame_rate(path: impl AsRef<Path>, fps: u32) -> Result<Self> {
+        // Matroska timestamps in this muxer have millisecond resolution.
+        ensure!((1..=1000).contains(&fps), "frame rate must be 1..=1000 fps");
+        ensure!(
+            path.as_ref().file_name().is_some(),
+            "expected output file name"
+        );
+        Ok(Self {
+            output: Destination::File(std::path::absolute(path)?),
+            interrupt: Default::default(),
+            fps,
+            state: State::Idle,
+        })
+    }
+
+    pub fn connect(url: &str, fps: u32, interrupt: crate::Interrupt) -> Result<Self> {
+        if url.starts_with("rtsp://") {
+            ensure!((1..=1000).contains(&fps), "frame rate must be 1..=1000 fps");
+            Ok(Self {
+                output: Destination::Rtsp(url.to_owned()),
+                fps,
+                interrupt,
+                state: State::Idle,
+            })
+        } else {
+            let mut recorder = Self::with_frame_rate(url, fps)?;
+            recorder.interrupt = interrupt;
+            Ok(recorder)
+        }
+    }
+
+    pub fn record(&mut self, frame: Arc<Image>) -> Result<()> {
+        let dimensions = (frame.width(), frame.height());
+        if matches!(self.state, State::Idle) {
+            match Session::start(&self.output, &self.interrupt, self.fps, dimensions) {
+                Ok(session) => self.state = State::Writing(session),
+                Err(error) => return self.fail(error),
+            }
+        }
+        let session = match &mut self.state {
+            State::Writing(session) => session,
+            State::Closed => bail!("record: recorder closed"),
+            State::Failed(reason) => bail!("{reason}"),
+            State::Idle => unreachable!("session started"),
+        };
+        ensure!(
+            session.dimensions == dimensions,
+            "record: frame dimensions changed"
+        );
+        // write_all borrows the frame until its last byte is copied to the pipe.
+        let result = session
+            .stdin
+            .as_mut()
+            .expect("encoder stdin open")
+            .write_all(frame.pixels())
+            .context("send RGB24 frame to FFmpeg");
+        if let Err(error) = result {
+            return self.fail(error);
+        }
+        Ok(())
+    }
+
+    pub fn close(&mut self) -> Result<()> {
+        if let State::Failed(reason) = &self.state {
+            bail!("{reason}");
+        }
+        let State::Writing(mut session) = std::mem::replace(&mut self.state, State::Closed) else {
+            return Ok(());
+        };
+        drop(session.stdin.take());
+        let result = (|| {
+            let status = session
+                .encoder
+                .wait()
+                .context("wait for FFmpeg file encoder")?;
+            ensure!(
+                status.success(),
+                "finalize recording: FFmpeg exited with {status}"
+            );
+            // Link the completed file without overwriting a competing writer.
+            if let (Some(file), Destination::File(path)) = (session.file, &self.output) {
+                file.persist_noclobber(path)
+                    .context("publish completed recording")?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            return self.fail(error);
+        }
+        Ok(())
+    }
+
+    fn fail(&mut self, error: anyhow::Error) -> Result<()> {
+        self.state = State::Failed(format!("{error:#}"));
+        Err(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_reports_encoder_exit_and_discards_partial_output() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("interrupted.mkv");
+        let mut recorder = Recorder::new(&path)?;
+        recorder.record(Arc::new(Image::from_rgb8(16, 16, vec![0; 768])?))?;
+        recorder.interrupt.cancel();
+        assert!(
+            recorder
+                .close()
+                .unwrap_err()
+                .to_string()
+                .contains("finalize recording")
+        );
+        assert!(recorder.close().is_err());
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 0);
+        Ok(())
+    }
+}

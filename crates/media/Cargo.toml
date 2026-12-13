@@ -1,0 +1,14 @@
+[package]
+name = "media"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+tempfile = "3"
+image = { path = "../image" }
+ffmpeg-sidecar = { version = "2", default-features = false }
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -108,3 +108,120 @@ async fn fs_volumes_share_atomic_writes_and_enforce_access_mode() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[tokio::test]
+async fn js_media_sessions_finalize_and_release_on_instance_exit() {
+    use std::{fs, process::Command as SystemCommand};
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    let source = dir.path().join("source.mkv");
+    let output = dir.path().join("output.mkv");
+    let failed = dir.path().join("failed.mkv");
+    assert!(
+        SystemCommand::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=48x32:rate=5",
+                "-frames:v",
+                "5",
+                "-c:v",
+                "libx264"
+            ])
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(
+        &config,
+        format!(
+            r#"
+[logging]
+level = "info"
+[runtime]
+module_dir = "."
+[[module]]
+name = "media"
+entrypoint = "main.js"
+[[instance]]
+id = "test"
+module = "media"
+[[instance.vars]]
+source = '{}'
+output = '{}'
+failed = '{}'
+[[instance.scheduler]]
+min = 1
+max = 1
+restart = {{policy = "never"}}
+"#,
+            source.display(),
+            output.display(),
+            failed.display()
+        ),
+    )
+    .unwrap();
+    let js = dir.path().join("main.js");
+    fs::write(
+        &js,
+        r#"
+const g = Grabber.builder().setUrl(Instance.getVar("source")).build();
+const r = Recorder.builder().setUrl(Instance.getVar("output")).setFrameRate(5).build();
+if (!(r instanceof Recorder) || !(g instanceof Grabber)) throw Error("wrong native class");
+const first = g.grab();
+const busy = g.grab().then(() => { throw Error("accepted concurrent grab") }, () => {});
+const image = await first;
+await busy;
+if (!(image instanceof Image)) throw Error("missing image");
+await r.record(image);
+for (let i = 1; i < 5; i++) await r.record(await g.grab());
+if (await g.grab() !== undefined) throw Error("missing EOF");
+await g.close();
+await g.close();
+await g.grab().then(() => { throw Error("read after close") }, () => {});
+// Leave the recorder open. A normal instance exit must finalize it.
+"#,
+    )
+    .unwrap();
+    let run = serve(config.to_str().unwrap()).await;
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let probe = SystemCommand::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-count_frames",
+            "-show_entries",
+            "stream=width,height,nb_read_frames",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "48,32,5");
+    fs::write(
+        &js,
+        r#"
+const g = Grabber.builder().setUrl(Instance.getVar("source")).build();
+const r = Recorder.builder().setUrl(Instance.getVar("failed")).build();
+await r.record(await g.grab());
+throw Error("abort this instance");
+"#,
+    )
+    .unwrap();
+    let run = serve(config.to_str().unwrap()).await;
+    assert!(!run.status.success());
+    assert!(String::from_utf8_lossy(&run.stderr).contains("abort this instance"));
+    assert!(!failed.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
+}

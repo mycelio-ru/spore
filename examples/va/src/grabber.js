@@ -8,12 +8,19 @@ let grabber = Grabber
     .setPassword(Instance.getVar("camera_password"))
     .build()
 
-while (Instance.isRunning()) {
-    let message = Message
-        .builder()
-        .setField("frame", await grabber.grab())
-        .build()
-
-    await recorderChannel.send(message)
-    await classifierChannel.send(message)
+try {
+    while (Instance.isRunning()) {
+        const image = await grabber.grab()
+        if (image === undefined) {
+            const end = Message.builder().build()
+            await recorderChannel.send(end)
+            await classifierChannel.send(end)
+            break
+        }
+        const message = Message.builder().setField("frame", image).build()
+        await recorderChannel.send(message)
+        await classifierChannel.send(message)
+    }
+} finally {
+    await grabber.close()
 }

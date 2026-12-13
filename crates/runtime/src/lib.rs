@@ -61,7 +61,12 @@ impl Runtime {
             if *stop.borrow() {
                 let stopping = scheduler.shutdown();
                 debug!(?stopping, "Stopping instances");
-                return Ok(());
+                while let Some((_id, result)) = active.next().await {
+                    if let Err(error) = result {
+                        failure.get_or_insert(error);
+                    }
+                }
+                return failure.map_or(Ok(()), Err);
             }
             for instance in scheduler.poll(Instant::now()) {
                 let group = &config.groups[&instance.group_id];

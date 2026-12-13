@@ -13,6 +13,11 @@ let minConfidence = Instance.getVar("min_confidence")
 while (Instance.isRunning()) {
     let inputImage = (await classifierChannel.recv()).getField("frame")
 
+    if (inputImage === undefined) {
+        await vehicleChannel.send(Message.builder().build())
+        break
+    }
+
     for (let detection of yolo.detect(inputImage).filter((d) => [Class.Car, Class.Truck].includes(d.getClass()) && d.getConfidence() >= minConfidence)) {
         let detectionImage = Canvas
             .builder()
