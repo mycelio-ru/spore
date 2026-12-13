@@ -1,0 +1,31 @@
+services:
+  mediamtx:
+    image: bluenviron/mediamtx:1
+    environment:
+      MTX_RTSPTRANSPORTS: tcp
+      MTX_PATHS_ANNOTATED_RECORD: "yes"
+      MTX_PATHS_ANNOTATED_RECORDPATH: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f_%z
+      MTX_PATHS_ANNOTATED_RECORDSEGMENTDURATION: 10s
+    volumes:
+      - ./recordings:/recordings
+    ports:
+      - "127.0.0.1:8554:8554/tcp"
+
+  camera:
+    image: bluenviron/mediamtx:1-ffmpeg
+    entrypoint: ["ffmpeg"]
+    depends_on:
+      - mediamtx
+    restart: on-failure
+    volumes:
+      - type: bind
+        source: ./asset/person-bicycle-car-detection.mp4
+        target: /camera.mp4
+        read_only: true
+        bind:
+          create_host_path: false
+    command: >-
+      -nostdin -hide_banner -loglevel warning
+      -re -stream_loop -1 -i /camera.mp4
+      -map 0:v:0 -an -c:v libx264 -preset ultrafast -tune zerolatency -g 12 -pix_fmt yuv420p
+      -f rtsp -rtsp_transport tcp rtsp://mediamtx:8554/camera

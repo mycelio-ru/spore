@@ -5,6 +5,7 @@ edition = { workspace = true }
 publish = false
 
 [features]
+default = ["cuda", "cli/cuda"]
 cuda = ["cli/cuda"]
 
 [dependencies]

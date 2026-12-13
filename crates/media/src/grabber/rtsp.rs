@@ -34,22 +34,32 @@ impl Stream {
     pub(super) fn grab(&mut self) -> Result<Arc<Image>> {
         let deadline = Instant::now() + BUDGET;
         let mut delay = INITIAL_DELAY;
+        let mut last_cause = "no complete video frame received";
         loop {
             self.interrupt.check()?;
             if Instant::now() >= deadline {
-                bail!("RTSP reconnect budget exhausted (25s)");
+                bail!("RTSP reconnect budget exhausted (25s): {last_cause}");
             }
             if self.connection.is_none() {
                 self.connection = Some(Connection::open(&self.source, &self.interrupt)?);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             let connection = self.connection.as_ref().unwrap();
-            if let Ok(frame) = connection.frames.recv_timeout(remaining.min(ATTEMPT)) {
-                self.interrupt.check()?;
-                return Ok(frame);
-            }
+            let fallback = match connection.frames.recv_timeout(remaining.min(ATTEMPT)) {
+                Ok(frame) => {
+                    self.interrupt.check()?;
+                    return Ok(frame);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => "timed out waiting for a video frame",
+                Err(mpsc::RecvTimeoutError::Disconnected) => "stream ended before a complete frame",
+            };
             // Unblock both pipe readers and reap the old process before opening another.
-            self.connection.take().unwrap().finish(&self.interrupt)?;
+            last_cause = self
+                .connection
+                .take()
+                .unwrap()
+                .finish(&self.interrupt)?
+                .unwrap_or(fallback);
             self.interrupt
                 .delay(delay.min(deadline.saturating_duration_since(Instant::now())))?;
             delay = (delay * 2).min(MAX_DELAY);
@@ -85,7 +95,7 @@ impl Connection {
         let diagnostics = thread::Builder::new()
             .name("rtsp-status".into())
             .spawn(move || {
-                let mut failure = Failure::Transport;
+                let mut failure = Failure::Transport(None);
                 for line in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
                     failure.observe(&String::from_utf8_lossy(&line));
                 }
@@ -111,7 +121,7 @@ impl Connection {
         })
     }
 
-    fn finish(self, interrupt: &Interrupt) -> Result<()> {
+    fn finish(self, interrupt: &Interrupt) -> Result<Option<&'static str>> {
         drop(self.frames);
         self.child.stop();
         let read = self
@@ -123,11 +133,11 @@ impl Connection {
             .join()
             .map_err(|_| anyhow::anyhow!("RTSP diagnostic reader stopped"))?;
         interrupt.check()?;
-        match failure {
+        let cause = match failure {
             Failure::Authorization => bail!("RTSP authentication or authorization failed"),
             Failure::Format => bail!("unsupported or invalid RTSP video format"),
-            Failure::Transport => {}
-        }
+            Failure::Transport(cause) => cause,
+        };
         if let Err(error) = read {
             // A disconnect can split the last PPM frame.
             if !error
@@ -137,13 +147,13 @@ impl Connection {
                 return Err(error.context("read RTSP frame"));
             }
         }
-        Ok(())
+        Ok(cause)
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Failure {
-    Transport,
+    Transport(Option<&'static str>),
     Authorization,
     Format,
 }
@@ -162,7 +172,7 @@ impl Failure {
             || line.contains("server returned 403 forbidden")
         {
             *self = Self::Authorization;
-        } else if *self == Self::Transport
+        } else if matches!(self, Self::Transport(_))
             && (matches!(status, Some("415" | "461"))
                 || [
                     "invalid data found when processing input",
@@ -176,6 +186,36 @@ impl Failure {
                 .any(|message| line.contains(message)))
         {
             *self = Self::Format;
+        } else if let Self::Transport(cause) = self {
+            for reason in [
+                "no route to host",
+                "network is unreachable",
+                "connection refused",
+                "connection timed out",
+            ] {
+                if line.contains(reason) {
+                    *cause = Some(reason);
+                    break;
+                }
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_only_the_transport_reason_from_ffmpeg() {
+        let mut failure = Failure::Transport(None);
+        failure.observe("Connection to tcp://camera:554 failed: No route to host");
+        failure.observe("Error opening input file rtsp://user:pass@camera/live");
+        assert!(matches!(
+            failure,
+            Failure::Transport(Some("no route to host"))
+        ));
+        failure.observe("method DESCRIBE failed: 401 Unauthorized");
+        assert!(matches!(failure, Failure::Authorization));
     }
 }

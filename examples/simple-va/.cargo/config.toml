@@ -1,0 +1,2 @@
+[env]
+ORT_DYLIB_PATH = { value = "asset/onnxruntime/lib/libonnxruntime.so.1", relative = true }
