@@ -16,6 +16,11 @@
       <sourceFolder url="file://$MODULE_DIR$/crates/channel/tests" isTestSource="true" />
       <sourceFolder url="file://$MODULE_DIR$/crates/image/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/runtime/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/canvas/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/media/examples" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/media/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/media/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/volume/src" isTestSource="false" />
       <excludeFolder url="file://$MODULE_DIR$/target" />
     </content>
     <orderEntry type="inheritedJdk" />

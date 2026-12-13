@@ -6,8 +6,8 @@ module_dir = "./src"
 
 [[channel]]
 id = "frames"
-capacity = 5
-policy = "block"
+capacity = 1
+policy = "drop"
 
 [[module]]
 name = "capture"
@@ -21,7 +21,8 @@ entrypoint = "publish.js"
 id = "camera"
 module = "capture"
 [[instance.vars]]
-camera_url = "rtsp://127.0.0.1:8554/camera"
+#camera_url = "rtsp://127.0.0.1:8554/camera"
+camera_url = "rtsp://9627b0bf2a7b.entrypoint.cloud.wowza.com:1935/app-p5260J38/66abe4b9_stream1"
 
 [[instance]]
 id = "publisher"
