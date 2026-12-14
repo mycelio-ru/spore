@@ -18,7 +18,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use uuid::Uuid;
 
-const MIGRATION: &str = include_str!("../../../examples/va/asset/migrations/00_init.sql");
+const MIGRATION: &str = include_str!("../../../examples/project/va/asset/migrations/00_init.sql");
 const NAMESPACE: &str = "spore_probe";
 const CREATE_SAMPLE: &str = "CREATE vehicle:sample SET kind = $kind, brand = 'test', color = 'red'";
 
@@ -66,7 +66,7 @@ async fn admin_session() -> Result<(Surreal<Any>, String)> {
 }
 
 #[tokio::test]
-#[ignore = "requires the SurrealDB server in examples/database/compose.yaml"]
+#[ignore = "requires the SurrealDB server in examples/project/database/compose.yaml"]
 async fn external_va_migration() -> Result<()> {
     let (admin, endpoint) = admin_session().await?;
     let db = provision_database(&admin, &endpoint).await?;
@@ -93,7 +93,7 @@ async fn external_va_migration() -> Result<()> {
         .context("invalid kind was accepted")?;
     assert!(error.to_string().contains("kind"), "{error}");
 
-    let mut embedding = vec![0.0_f64; 2048];
+    let mut embedding = vec![0.0_f64; 512];
     embedding[0] = 1.0;
     db.query("CREATE detection:sample SET vehicle = vehicle:sample, embedding = $embedding")
         .bind(("embedding", embedding.clone()))
@@ -113,7 +113,7 @@ async fn external_va_migration() -> Result<()> {
         .check()?
         .take::<Option<String>>(0)?
         .context("missing HNSW index")?;
-    assert!(index.contains("HNSW DIMENSION 2048"), "{index}");
+    assert!(index.contains("HNSW DIMENSION 512"), "{index}");
 
     let fleet = provision_database(&admin, &endpoint).await?;
     fleet.query(MIGRATION).await?.check()?;
@@ -140,7 +140,7 @@ fn param(name: &str, value: impl SurrealValue) -> Object {
 }
 
 #[tokio::test]
-#[ignore = "requires the SurrealDB server in examples/database/compose.yaml"]
+#[ignore = "requires the SurrealDB server in examples/project/database/compose.yaml"]
 async fn native_queries_and_parameters() -> Result<()> {
     let (admin, endpoint) = admin_session().await?;
     let (name, password) = provision_user(&admin).await?;
@@ -240,7 +240,7 @@ async fn native_queries_and_parameters() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "requires the SurrealDB server in examples/database/compose.yaml"]
+#[ignore = "requires the SurrealDB server in examples/project/database/compose.yaml"]
 async fn external_open_errors() -> Result<()> {
     let (admin, endpoint) = admin_session().await?;
     let (name, _) = provision_user(&admin).await?;
@@ -289,13 +289,13 @@ async fn external_open_errors() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "requires the SurrealDB server in examples/database/compose.yaml"]
+#[ignore = "requires the SurrealDB server in examples/project/database/compose.yaml"]
 async fn lost_create_confirmation() -> Result<()> {
     check_unconfirmed_create(true).await
 }
 
 #[tokio::test]
-#[ignore = "requires the SurrealDB server in examples/database/compose.yaml"]
+#[ignore = "requires the SurrealDB server in examples/project/database/compose.yaml"]
 async fn create_response_deadline() -> Result<()> {
     check_unconfirmed_create(false).await
 }

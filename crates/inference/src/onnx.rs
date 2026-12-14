@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn ort_borrows_dense_ranges_and_the_single_packed_buffer() -> Result<()> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/inference/model/dynamic.onnx");
+            .join("../../examples/project/inference/model/dynamic.onnx");
         let _session = OnnxSession::open(&path, ModelProvider::Cpu)?;
         let bytes: Vec<u8> = (0..12).collect();
         let base = bytes.as_ptr();

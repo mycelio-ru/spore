@@ -3,13 +3,13 @@ level = "info"
 
 [[volume]]
 id = "migrations"
-path = "../../../../../examples/va/asset"
+path = "../../../../../examples/project/va/asset"
 read_only = true
 
 [[volume]]
 id = "source"
 backend = "fs"
-path = "../../../../../examples/cropper/asset"
+path = "../../../../../examples/project/cropper/asset"
 read_only = true
 
 [[module]]

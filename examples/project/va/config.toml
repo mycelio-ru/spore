@@ -49,22 +49,22 @@ policy = "drop"
 [[model]]
 id = "yolo"
 engine = "onnxruntime"
-path = "./model/yolo26n.onnx"
+path = "../../asset/model/yolo26n.onnx"
 
 [[model]]
 id = "fastreid"
 engine = "onnxruntime"
-path = "./model/fastreid.onnx"
+path = "../../asset/model/fastreid.onnx"
 
 [[model]]
 id = "vehiclereid"
 engine = "onnxruntime"
-path = "./model/vehiclereid.onnx"
+path = "../../asset/model/vehiclereid.onnx"
 
 [[model]]
 id = "paddleocr"
 engine = "onnxruntime"
-path = "./model/paddleocr.onnx"
+path = "../../asset/model/paddleocr.onnx"
 
 [[volume]]
 id = "migrations"

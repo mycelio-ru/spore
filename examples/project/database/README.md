@@ -12,7 +12,7 @@
 
 ```bash
 export SPORE_DB_TEST_PASSWORD="$(openssl rand -hex 32)"
-docker compose -f examples/database/compose.yaml up -d --wait
+docker compose -f examples/project/database/compose.yaml up -d --wait
 cargo test --locked -p database --test external -- --ignored
 cargo test --locked -p spore --test serve boa_database -- --ignored
 ```
@@ -21,19 +21,19 @@ cargo test --locked -p spore --test serve boa_database -- --ignored
 
 | Тест | Что проверяет |
 |---|---|
-| `external_va_migration` | Повторное применение миграции VA, проверка типов полей, HNSW размерности 2048 и чтение разных записей с одинаковым ID из двух баз. |
+| `external_va_migration` | Повторное применение миграции VA, проверка типов полей, HNSW размерности 512 и чтение разных записей с одинаковым ID из двух баз. |
 | `native_queries_and_parameters` | Сохранение и чтение бинарного поля, вложенные параметры, ID и значения по умолчанию, порядок результатов, индекс ошибки и откат транзакции. Плотный тензор, несмежный срез и упакованный float32 находят одну и ту же запись через HNSW. |
 | `external_open_errors` | Неверный пароль, отказ соединения и истечение времени ожидания WebSocket при открытии. |
 | `lost_create_confirmation` | TCP-прокси пропускает запись и разрывает соединение до доставки ответа. Клиент сообщает о неизвестном результате записи. Отдельная сессия находит одну запись. |
 | `create_response_deadline` | Прокси удерживает ответ до истечения времени ожидания. Клиент получает ошибку с причиной `Timeout`, а отдельная сессия подтверждает запись. |
 
-`boa_database_reconnect_and_stop` обрывает соединение через локальный TCP-прокси и проверяет повторную подписку, выход по SIGINT и откат незавершённой транзакции. Тест `boa_database_external_contract` запускает `spore serve` с двумя инстансами, двумя именованными базами и временным томом. Он проверяет операции SDK через JS, поиск HNSW, передачу байтов, авторизацию с refresh-токеном, транзакции, live-уведомления и восстановление дампа в отдельной базе. [JS-сценарий](../../crates/spore/tests/fixtures/database/client.js) · [Каталог вызовов](../../docs/api.md#database)
+`boa_database_reconnect_and_stop` обрывает соединение через локальный TCP-прокси и проверяет повторную подписку, выход по SIGINT и откат незавершённой транзакции. Тест `boa_database_external_contract` запускает `spore serve` с двумя инстансами, двумя именованными базами и временным томом. Он проверяет операции SDK через JS, поиск HNSW, передачу байтов, авторизацию с refresh-токеном, транзакции, live-уведомления и восстановление дампа в отдельной базе. [JS-сценарий](../../../crates/spore/tests/fixtures/database/client.js) · [Каталог вызовов](../../../docs/api.md#database)
 
-Проверку владения буфером и валидации векторов можно запустить отдельно командой `cargo test --locked -p database --lib`. [Миграция VA](../va/asset/migrations/00_init.sql) · [Интеграционные тесты](../../crates/database/tests/external.rs)
+Проверку владения буфером и валидации векторов можно запустить отдельно командой `cargo test --locked -p database --lib`. [Миграция VA](../va/asset/migrations/00_init.sql) · [Интеграционные тесты](../../../crates/database/tests/external.rs)
 
 Завершение проверки освобождает порт и удаляет тестовые базы вместе с контейнером.
 
 ```bash
-docker compose -f examples/database/compose.yaml down
+docker compose -f examples/project/database/compose.yaml down
 unset SPORE_DB_TEST_PASSWORD
 ```

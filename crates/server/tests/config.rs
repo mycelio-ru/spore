@@ -3,7 +3,7 @@ use std::path::Path;
 
 #[test]
 fn loads_va_entrypoint_relative_to_the_configuration_file() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/va");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/project/va");
     let config = Config::new(dir.join("config.toml")).unwrap();
     let runtime::config::DatabaseMode::Embedded { path } =
         &config.runtime.databases["vehicles"].mode
@@ -14,7 +14,7 @@ fn loads_va_entrypoint_relative_to_the_configuration_file() {
     assert_eq!(config.runtime.models.len(), 4);
     assert_eq!(
         config.runtime.models["yolo"].path,
-        dir.join("model/yolo26n.onnx")
+        dir.join("../../asset/model/yolo26n.onnx")
     );
     let group = &config.runtime.groups["classifier"];
     assert_eq!(group.module.entrypoint, dir.join("src/classifier.js"));
@@ -24,7 +24,8 @@ fn loads_va_entrypoint_relative_to_the_configuration_file() {
 
 #[test]
 fn loads_named_databases_from_the_external_example() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/database/config.toml");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/project/database/config.toml");
     let config = Config::new(path).unwrap();
     let databases = &config.runtime.databases;
     assert_eq!(databases.len(), 2);
@@ -34,7 +35,7 @@ fn loads_named_databases_from_the_external_example() {
 
 #[test]
 fn loads_cpu_and_cuda_inference_examples() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inference");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/project/inference");
     for (file, ids) in [
         ("config.toml", &["double_cpu"][..]),
         ("cuda.toml", &["double_cpu", "double_gpu"][..]),

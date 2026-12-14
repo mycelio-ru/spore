@@ -1,6 +1,6 @@
-import {encodeDetection} from "examples/va/src/lib/vehicle/message";
-import { VehicleDetection } from "examples/va/src/lib/vehicle/detection";
-import { BoundingBox } from "examples/va/src/lib/detection";
+import {encodeDetection} from "examples/project/va/src/lib/vehicle/message";
+import { VehicleDetection } from "examples/project/va/src/lib/vehicle/detection";
+import { BoundingBox } from "examples/project/va/src/lib/detection";
 const classChannel = Channel.get("classes");
 
 const frame = (await Channel.get("input").recv()).getField("frame");

@@ -213,10 +213,11 @@ fn executors_share_sessions_by_model_id() -> Result<()> {
     use crate::{config::ConfigFile, models::load_models};
     use std::sync::Arc;
 
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inference");
-    let mut config =
-        toml::from_str::<ConfigFile>(include_str!("../../../../examples/inference/config.toml"))?
-            .resolve(&dir)?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/project/inference");
+    let mut config = toml::from_str::<ConfigFile>(include_str!(
+        "../../../../examples/project/inference/config.toml"
+    ))?
+    .resolve(&dir)?;
     let extra = crate::config::ModelConfig {
         engine: crate::config::ModelEngine::OnnxRuntime,
         path: config.models["double_cpu"].path.clone(),

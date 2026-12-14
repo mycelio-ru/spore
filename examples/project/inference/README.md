@@ -9,7 +9,7 @@
 ```sh
 python3 -m venv /tmp/spore-inference-venv
 /tmp/spore-inference-venv/bin/python -m pip install onnx
-/tmp/spore-inference-venv/bin/python examples/inference/prepare_model.py
+/tmp/spore-inference-venv/bin/python examples/project/inference/prepare_model.py
 ```
 
 [Скрипт](prepare_model.py) строит граф из одного оператора `Mul`, проверяет его через ONNX Checker и вычисляет эталон `[[2, 4, 6]]` с помощью ONNX ReferenceEvaluator. Для тестов Rust скрипт также создаёт `model/dynamic.onnx`. Эта модель принимает `uint8[batch, 3]` и возвращает два именованных тензора той же формы — `bytes` типа `uint8` и `floats` типа `float32`. Третья модель, `model/pairs.onnx`, используется для проверки отклонения Promise при ошибке оператора ONNX. Она группирует элементы попарно и выдаёт ошибку на входе нечётной длины.
@@ -30,12 +30,12 @@ cargo build --locked --release -p inference
 
 ### Запуск в Spore
 
-CPU-пример и конфигурация NVIDIA используют один и тот же JS-модуль с `Model.get(id)` и `await model.run(tensor)`. [План инференса](../../docs/ai/inference.md)
+CPU-пример и конфигурация NVIDIA используют один и тот же JS-модуль с `Model.get(id)` и `await model.run(tensor)`. [План инференса](../../../docs/ai/inference.md)
 
 Из корня репозитория запустите CPU-проверку:
 
 ```sh
-cargo run --locked -p spore -- serve --config examples/inference/config.toml
+cargo run --locked -p spore -- serve --config examples/project/inference/config.toml
 ```
 
 Два инстанса обращаются к `double_cpu`. Каждый проверяет имя выхода, dtype, форму и значения для плотного входа и несмежного представления столбца. При успехе каждый инстанс выводит две строки и завершается. Несовпадение вызывает ошибку с именем модели и входа. [JS-модуль](src/check.js)
@@ -57,14 +57,14 @@ cargo test --locked -p spore --test serve model_loading_is_atomic_even_for_idle_
 Отдельная конфигурация вызывает детектор VA на тестовом изображении Ultralytics `bus.jpg`. Для этого прогона нужны следующие два файла. Команды выполняются из корня репозитория. [Проверенный экспорт](https://huggingface.co/josazar/yolo26n-onnx/blob/1c5ae3dbfafce0a5c9f187326dc45e1ceddcfb65/yolo26n.onnx) · [Исходное изображение](https://github.com/ultralytics/ultralytics/blob/v8.4.47/ultralytics/assets/bus.jpg)
 
 ```sh
-mkdir -p examples/inference/model examples/inference/asset
-curl -fL https://huggingface.co/josazar/yolo26n-onnx/resolve/1c5ae3dbfafce0a5c9f187326dc45e1ceddcfb65/yolo26n.onnx -o examples/inference/model/yolo26n.onnx
-curl -fL https://raw.githubusercontent.com/ultralytics/ultralytics/v8.4.47/ultralytics/assets/bus.jpg -o examples/inference/asset/bus.jpg
+mkdir -p examples/project/inference/model examples/project/inference/asset
+curl -fL https://huggingface.co/josazar/yolo26n-onnx/resolve/1c5ae3dbfafce0a5c9f187326dc45e1ceddcfb65/yolo26n.onnx -o examples/project/inference/model/yolo26n.onnx
+curl -fL https://raw.githubusercontent.com/ultralytics/ultralytics/v8.4.47/ultralytics/assets/bus.jpg -o examples/project/inference/asset/bus.jpg
 sha256sum -c <<'EOF'
-5627079e1a5be5aa47a20b8c42bb0350831ea32d51cb38b729744dbeefe5548d  examples/inference/model/yolo26n.onnx
-c02019c4979c191eb739ddd944445ef408dad5679acab6fd520ef9d434bfbc63  examples/inference/asset/bus.jpg
+5627079e1a5be5aa47a20b8c42bb0350831ea32d51cb38b729744dbeefe5548d  examples/project/inference/model/yolo26n.onnx
+c02019c4979c191eb739ddd944445ef408dad5679acab6fd520ef9d434bfbc63  examples/project/inference/asset/bus.jpg
 EOF
-cargo run --locked -p spore -- serve --config examples/inference/yolo.toml
+cargo run --locked -p spore -- serve --config examples/project/inference/yolo.toml
 ```
 
 Проверенный граф имеет метаданные Ultralytics 8.4.47, `task=detect`, `end2end=True` и классы COCO. Вход `images` имеет тип `float32[1,3,640,640]`. Исходный RGB-кадр размером 810×1080 масштабируется билинейно до 480×640. Слева и справа добавляется по 80 пикселей со значением 114, затем каналы записываются в порядке NCHW с делением на 255. [Эталон LetterBox](https://docs.ultralytics.com/reference/data/augment/#ultralytics.data.augment.LetterBox)
@@ -82,7 +82,7 @@ cargo build --locked --release -p spore --features cuda
 curl -fL https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-gpu-1.23.2.tgz -o /tmp/onnxruntime-linux-x64-gpu-1.23.2.tgz
 tar -xzf /tmp/onnxruntime-linux-x64-gpu-1.23.2.tgz -C /tmp
 export ORT_DYLIB_PATH=/tmp/onnxruntime-linux-x64-gpu-1.23.2/lib/libonnxruntime.so.1.23.2
-target/release/spore serve --config examples/inference/cuda.toml
+target/release/spore serve --config examples/project/inference/cuda.toml
 ```
 
 Конфигурация открывает две сессии для одного файла. У `double_gpu` указан `device_id = 0`, первый GPU среди видимых процессу. Оба инстанса должны вывести `dense: 2, 4, 6` и `column: 6, -4, 1` со своим ID и завершиться с кодом процесса 0. Назначение оператора `double_values` провайдеру `CUDAExecutionProvider` проверяется по профилю на этапе 2.4.8. [Конфигурация CPU и CUDA](cuda.toml)
@@ -116,7 +116,7 @@ CUDA Runtime обнаружил одно устройство. При `device_id
 После генерации моделей создайте на машине сборки небольшой архив и перенесите его на NVIDIA-хост.
 
 ```sh
-tar -czf target/release/spore-cuda-check.tar.gz -C examples/inference verify_cuda.py model/double-profile.onnx
+tar -czf target/release/spore-cuda-check.tar.gz -C examples/project/inference verify_cuda.py model/double-profile.onnx
 scp target/release/spore-cuda-check.tar.gz kna@derelict:/tmp/
 ```
 

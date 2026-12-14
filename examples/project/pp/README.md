@@ -5,7 +5,7 @@
 Запуск из корня репозитория
 
 ```sh
-cargo run -p spore -- serve --config examples/pp/config.toml
+cargo run -p spore -- serve --config examples/project/pp/config.toml
 ```
 
 Оба инстанса выводят полученные строки через `console.log`. В журнале чередуются `ping` и `pong`. Чтобы остановить пример, нажмите Ctrl+C.

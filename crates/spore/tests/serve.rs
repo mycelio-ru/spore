@@ -101,7 +101,7 @@ async fn fs_volumes_list_migrations_and_read_jpeg_bytes() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let bytes = include_bytes!("../../../examples/cropper/asset/grid.jpg");
+    let bytes = include_bytes!("../../../examples/project/cropper/asset/grid.jpg");
     let log = String::from_utf8_lossy(&output.stdout);
     let header = bytes[..16]
         .iter()
@@ -255,7 +255,7 @@ throw Error("abort this instance");
 
 #[tokio::test]
 async fn unusable_onnx_library_returns_a_startup_error() {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inference");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/project/inference");
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("missing-runtime");
     let invalid = dir.path().join("invalid-runtime");
@@ -284,7 +284,8 @@ async fn unusable_onnx_library_returns_a_startup_error() {
 
 #[tokio::test]
 async fn cpu_inference_example_checks_both_inputs_in_two_instances() {
-    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inference/config.toml");
+    let config =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/project/inference/config.toml");
     let output = serve(config.to_str().unwrap()).await;
     let log = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -304,7 +305,7 @@ async fn cpu_inference_example_checks_both_inputs_in_two_instances() {
 
 #[tokio::test]
 async fn unavailable_cuda_device_fails_before_an_idle_group_starts() {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inference");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/project/inference");
     let dir = tempfile::tempdir().unwrap();
     std::fs::copy(
         example.join("model/double.onnx"),
@@ -349,8 +350,8 @@ max = 1
 async fn model_loading_is_atomic_even_for_idle_groups() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inference/model/double.onnx");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/project/inference/model/double.onnx");
     std::fs::copy(fixture, dir.path().join("double.onnx")).unwrap();
     std::fs::write(
         dir.path().join("main.js"),
@@ -410,7 +411,7 @@ max = 2
 }
 
 #[tokio::test]
-#[ignore = "requires examples/database/compose.yaml"]
+#[ignore = "requires examples/project/database/compose.yaml"]
 async fn boa_database_external_contract() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
@@ -566,7 +567,7 @@ max=1
 }
 
 #[tokio::test]
-#[ignore = "requires examples/database/compose.yaml"]
+#[ignore = "requires examples/project/database/compose.yaml"]
 async fn boa_database_reconnect_and_stop() {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, BufReader, copy_bidirectional};

@@ -6,7 +6,7 @@ Spore получает кадры RTSP-камеры через `Grabber`. Дет
 
 ## Подготовка
 
-Каталог `simple-va` можно скопировать отдельно. Все команды ниже выполняются из него. Понадобятся Spore, Docker Compose и FFmpeg с `libx264`. Скрипт подготовки скачивает в `asset/` ролик и веса YOLO26n, а на Linux x86_64 и aarch64 также CPU-библиотеку ONNX Runtime 1.23.2. Загрузки проверяются по SHA-256. [Экспорт YOLO26n](https://huggingface.co/josazar/yolo26n-onnx/blob/1c5ae3dbfafce0a5c9f187326dc45e1ceddcfb65/yolo26n.onnx) · [Релиз ONNX Runtime](https://github.com/microsoft/onnxruntime/releases/tag/v1.23.2)
+Каталог `simple-va` можно скопировать отдельно. Все команды ниже выполняются из него. Понадобятся Spore, Docker Compose и FFmpeg с `libx264`. Скрипт подготовки скачивает в `asset` ролик и веса YOLO26n, а на Linux x86_64 и aarch64 также CPU-библиотеку ONNX Runtime 1.23.2. Загрузки проверяются по SHA-256. [Экспорт YOLO26n](https://huggingface.co/josazar/yolo26n-onnx/blob/1c5ae3dbfafce0a5c9f187326dc45e1ceddcfb65/yolo26n.onnx) · [Релиз ONNX Runtime](https://github.com/microsoft/onnxruntime/releases/tag/v1.23.2)
 
 ```sh
 sh prepare.sh
@@ -15,7 +15,7 @@ docker compose up -d
 
 Команда `up -d` запускает медиасервер и трансляцию MP4. Исходный поток можно открыть с хоста командой `ffplay -rtsp_transport tcp rtsp://127.0.0.1:8554/camera`.
 
-MediaMTX принимает RTSP/TCP на `127.0.0.1:8554` и записывает выходной поток `/annotated` в `recordings/annotated/` сегментами fMP4 примерно по 10 секунд. [Конфигурация Compose](compose.yaml)
+MediaMTX принимает RTSP/TCP на `127.0.0.1:8554` и записывает выходной поток `/annotated` в `recordings/annotated` сегментами fMP4 примерно по 10 секунд. [Конфигурация Compose](compose.yaml)
 
 ## Запуск
 

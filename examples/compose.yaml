@@ -1,0 +1,43 @@
+name: spore
+
+services:
+  mediamtx:
+    image: bluenviron/mediamtx:1
+    environment:
+      MTX_RTSPTRANSPORTS: tcp
+    ports:
+    - "8554:8554"
+
+  camera:
+    image: bluenviron/mediamtx:1-ffmpeg
+    profiles: [camera]
+    entrypoint: ["ffmpeg"]
+    depends_on:
+    - mediamtx
+    volumes:
+    - ./asset:/asset:ro
+    command: >-
+      -nostdin -hide_banner -loglevel warning
+      -re -stream_loop -1 -i /asset/media/person-bicycle-car-detection.mp4
+      -map 0:v:0 -an -c:v libx264 -preset ultrafast -tune zerolatency -g 12 -pix_fmt yuv420p
+      -f rtsp -rtsp_transport tcp rtsp://mediamtx:8554/camera
+    restart: on-failure
+
+  surrealdb:
+    image: surrealdb/surrealdb:v4.1.0
+    command: ["start", "--bind", "0.0.0.0:8000", "surrealkv:/data/spore"]
+    volumes:
+    - surrealdb-data:/data
+    environment:
+      SURREAL_USER: root
+      SURREAL_PASS: password
+    ports:
+    - "8000:8000"
+    healthcheck:
+      test: ["CMD", "/surreal", "is-ready", "--endpoint", "http://127.0.0.1:8000"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  surrealdb-data:

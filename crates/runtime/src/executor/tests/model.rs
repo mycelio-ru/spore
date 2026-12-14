@@ -6,7 +6,7 @@ use tokio::sync::{Mutex, watch};
 
 // Use the real bindings and instance job executor with small, local ONNX models.
 fn instance(code: &str) -> Result<(Executor, Arc<Mutex<inference::Model>>, watch::Sender<bool>)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inference");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/project/inference");
     let config = toml::from_str::<ConfigFile>(
         r#"
         [[model]]

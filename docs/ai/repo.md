@@ -60,7 +60,10 @@ spore/
 │           ├── image_delivery.rs  # доставка общего кадра через два канала
 │           └── fixtures/          # JS-модули для интеграционных тестов
 ├── examples/
-│   └── va/                        # конфигурация и модули видеоаналитики
+│   ├── asset/                     # общие модели и медиафайлы примеров
+│   ├── data/
+│   └── project/
+│       └── va/                    # конфигурация и модули видеоаналитики
 └── docs/
     └── ai/
 ```
@@ -69,11 +72,11 @@ spore/
 
 **Модуль** (`Module`) задаёт исполняемый код. В секции `[[module]]` у него есть имя и точка входа.
 
-**Группа инстансов** (`InstanceGroup`) описывается в TOML секцией `[[instance]]`. Поле `instance.id` именует группу, а `instance.module` ссылается на `module.name`. Для группы задаются переменные и границы масштабирования. Например, группа `classifier` допускает от нуля до двух одновременно работающих инстансов. [Конфигурация VA](../../examples/va/config.toml)
+**Группа инстансов** (`InstanceGroup`) описывается в TOML секцией `[[instance]]`. Поле `instance.id` именует группу, а `instance.module` ссылается на `module.name`. Для группы задаются переменные и границы масштабирования. Например, группа `classifier` допускает от нуля до двух одновременно работающих инстансов. [Конфигурация VA](../../examples/project/va/config.toml)
 
 **Инстанс** (`Instance`) — конкретный запущенный экземпляр модуля со своим уникальным идентификатором и контекстом Boa.
 
-Инстансы обмениваются сообщениями через каналы. Крейт `channel` определяет тип сообщения `channel::Message`, очередь и правила её заполнения. Рантайм создаёт каналы по секциям `[[channel]]` и регистрирует каждый по `channel.id`. Например, `classifier` пишет результаты в канал `vehicle`, а `processor` читает из него. [classifier.js](../../examples/va/src/classifier.js) · [processor.js](../../examples/va/src/processor.js)
+Инстансы обмениваются сообщениями через каналы. Крейт `channel` определяет тип сообщения `channel::Message`, очередь и правила её заполнения. Рантайм создаёт каналы по секциям `[[channel]]` и регистрирует каждый по `channel.id`. Например, `classifier` пишет результаты в канал `vehicle`, а `processor` читает из него. [classifier.js](../../examples/project/va/src/classifier.js) · [processor.js](../../examples/project/va/src/processor.js)
 
 | Операция | Поведение |
 |---|---|
@@ -117,7 +120,7 @@ restart = { policy = "on_failure", delay_ms = 1000, max_retries = 3 }
 
 Форму вызовов, семантику ожидания, ошибки и владение данными для встроенных компонентов описывает [общий контракт JS API](js-api-contract.md).
 
-В `runtime::bindings` каждому именованному объекту Spore Host API соответствует файл. Builder и вложенные типы размещаются рядом с точкой входа: например, `Canvas.CropModifier` регистрируется в `bindings/canvas.rs`. Прикладные классы, в том числе `Yolo`, `Registry` и `VehicleDetection`, определены в JS-модулях примера. [Исходники VA](../../examples/va/src/lib)
+В `runtime::bindings` каждому именованному объекту Spore Host API соответствует файл. Builder и вложенные типы размещаются рядом с точкой входа: например, `Canvas.CropModifier` регистрируется в `bindings/canvas.rs`. Прикладные классы, в том числе `Yolo`, `Registry` и `VehicleDetection`, определены в JS-модулях примера. [Исходники VA](../../examples/project/va/src/lib)
 
 | Нативный API | Ответственность привязки |
 |---|---|
@@ -129,15 +132,15 @@ restart = { policy = "on_failure", delay_ms = 1000, max_retries = 3 }
 | `Database` | Рантайм открывает внешнюю сессию для каждого ID из `[[database]]` до опроса планировщика. В JS `Database.get("vehicles")` выбирает объявленную в VA базу, а методы экземпляра выполняют запросы и запись. Режим хранения задаётся для каждого ID. [План Database](database.md) |
 | `Time` и `UUID` | Биндинги предоставляют `Time.now()` для отметки времени и `UUID.generate()` для формирования имени при записи в том. |
 
-В примере захват и запись кадров используют отдельные JS-объекты, а классификатор получает модель по имени и передаёт ей тензор. [grabber.js](../../examples/va/src/grabber.js) · [recorder.js](../../examples/va/src/recorder.js) · [yolo.js](../../examples/va/src/lib/ai/yolo.js)
+В примере захват и запись кадров используют отдельные JS-объекты, а классификатор получает модель по имени и передаёт ей тензор. [grabber.js](../../examples/project/va/src/grabber.js) · [recorder.js](../../examples/project/va/src/recorder.js) · [yolo.js](../../examples/project/va/src/lib/ai/yolo.js)
 
 В первом сквозном сценарии нативный источник создаёт плотно упакованный RGB8-кадр через `Image::from_rgb8` и передаёт его в канал рантайма. JS-инстанс отправляет один и тот же кадр двум потребителям. У каждого получателя своя JS-обёртка со свойствами `width`, `height` и `format` для чтения. Тест сверяет адрес буфера у обоих получателей и проверяет освобождение пикселей после завершения последнего потребителя. [Тест доставки изображения](../../crates/runtime/tests/image_delivery.rs)
 
-Следующие этапы добавляют преобразование `Image` в `Tensor` и передачу тензора в `Model`. [grabber.js](../../examples/va/src/grabber.js) · [Архитектура изображений и тензоров](Spore_architecture_2026-12-10.md)
+Следующие этапы добавляют преобразование `Image` в `Tensor` и передачу тензора в `Model`. [grabber.js](../../examples/project/va/src/grabber.js) · [Архитектура изображений и тензоров](Spore_architecture_2026-12-10.md)
 
 ### Эксперимент с классами VA
 
-Прикладной модуль VA восстанавливает детекции по таблице узлов и именованным полям с кадрами. [Кодек VA](../../examples/va/src/lib/vehicle/message.js)
+Прикладной модуль VA восстанавливает детекции по таблице узлов и именованным полям с кадрами. [Кодек VA](../../examples/project/va/src/lib/vehicle/message.js)
 
 Воспроизведение из корня репозитория — `cargo test -p runtime --lib class_delivery`. [Тест двух контекстов](../../crates/runtime/src/executor/class_delivery.rs)
 

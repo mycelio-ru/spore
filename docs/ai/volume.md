@@ -85,7 +85,7 @@ const saved = output.get("grid.jpg");
 console.log(saved.path, (await saved.read()).byteLength);
 ```
 
-Запись по вложенному пути позволяет VA использовать ID объекта в имени файла, а замена файла позволяет повторно запускать cropper с той же нумерацией. [Запись результата в VA](../../examples/va/src/processor.js)
+Запись по вложенному пути позволяет VA использовать ID объекта в имени файла, а замена файла позволяет повторно запускать cropper с той же нумерацией. [Запись результата в VA](../../examples/project/va/src/processor.js)
 
 ## План реализации Volume
 

@@ -1,6 +1,6 @@
-import {decodeDetection} from "examples/va/src/lib/vehicle/message";
-import { VehicleDetection as Car } from "examples/va/src/lib/vehicle/detection.js";
-import { BoundingBox as Box } from "examples/va/src/lib/detection.js";
+import {decodeDetection} from "examples/project/va/src/lib/vehicle/message";
+import { VehicleDetection as Car } from "examples/project/va/src/lib/vehicle/detection.js";
+import { BoundingBox as Box } from "examples/project/va/src/lib/detection.js";
 const classChannel = Channel.get("classes");
 
 const first = await classChannel.recv();
