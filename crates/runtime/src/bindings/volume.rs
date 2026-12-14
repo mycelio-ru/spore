@@ -70,6 +70,17 @@ fn promise(result: JsResult<JsPromise>, ctx: &mut Context) -> JsResult<JsValue> 
 
 type FilePath = (String, String);
 
+#[derive(Trace, Finalize, JsData)]
+struct FileHandle(FilePath);
+
+pub(super) fn native_file(value: &JsValue, ctx: &Context) -> JsResult<(Arc<Volume>, String)> {
+    let (id, path) = value
+        .as_object()
+        .and_then(|o| o.downcast_ref::<FileHandle>().map(|f| f.0.clone()))
+        .ok_or_else(|| JsNativeError::typ().with_message("expected a Volume File"))?;
+    Ok((lookup(&id, ctx)?, path))
+}
+
 fn read(file: &FilePath, args: &[JsValue], text: bool, ctx: &mut Context) -> JsResult<JsPromise> {
     let (id, path) = file.clone();
     let volume = lookup(&id, ctx)?;
@@ -120,6 +131,7 @@ fn write(file: &FilePath, args: &[JsValue], ctx: &mut Context) -> JsResult<JsPro
 
 fn file(id: &str, path: String, ctx: &mut Context) -> JsResult<JsValue> {
     let key = (id.to_owned(), path.clone());
+    let handle = FileHandle(key.clone());
     let read_bytes = NativeFunction::from_copy_closure_with_captures(
         |_, args, key, ctx| promise(read(key, args, false, ctx), ctx),
         key.clone(),
@@ -132,7 +144,7 @@ fn file(id: &str, path: String, ctx: &mut Context) -> JsResult<JsValue> {
         |_, args, key, ctx| promise(write(key, args, ctx), ctx),
         key,
     );
-    let obj = ObjectInitializer::new(ctx)
+    let obj = ObjectInitializer::with_native_data(handle, ctx)
         .property(js_string!("path"), js_string!(path), Attribute::ENUMERABLE)
         .function(read_bytes, js_string!("read"), 0)
         .function(read_text, js_string!("readText"), 0)

@@ -24,6 +24,8 @@
       <sourceFolder url="file://$MODULE_DIR$/crates/volume/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/inference/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/inference/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/database/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/database/tests" isTestSource="true" />
       <excludeFolder url="file://$MODULE_DIR$/target" />
     </content>
     <orderEntry type="inheritedJdk" />

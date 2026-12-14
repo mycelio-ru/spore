@@ -1,0 +1,16 @@
+[package]
+name = "database"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+bytes = "1.9"
+surrealdb = { version = "=4.1.0", default-features = false, features = ["protocol-ws", "protocol-http", "rustls"] }
+tensor = { path = "../tensor" }
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+uuid = { version = "1", features = ["v4"] }

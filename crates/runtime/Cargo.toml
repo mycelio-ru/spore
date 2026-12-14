@@ -11,10 +11,12 @@ cuda = ["inference/cuda"]
 anyhow.workspace = true
 boa_engine.workspace = true
 boa_gc.workspace = true
+database = { path = "../database" }
 channel = { path = "../channel" }
 canvas = { path = "../canvas" }
 image = { path = "../image" }
 inference = { path = "../inference" }
+tempfile = "3"
 tensor = { path = "../tensor" }
 media = { path = "../media" }
 ndarray.workspace = true

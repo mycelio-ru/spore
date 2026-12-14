@@ -29,6 +29,33 @@ async fn two_instances_execute_the_same_module_in_isolation() {
 }
 
 #[tokio::test]
+async fn invalid_database_settings_fail_before_startup_and_hide_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    for (endpoint, diagnostic) in [
+        (
+            "'ws://probe:secret-marker@localhost'",
+            "database 'vehicles': endpoint",
+        ),
+        ("'ws://probe:secret-marker@localhost' ?", "line 5"),
+    ] {
+        std::fs::write(
+            &config,
+            format!(
+                "[logging]\n[[database]]\nid='vehicles'\nmode='external'\nendpoint={endpoint}\n"
+            ),
+        )
+        .unwrap();
+        let output = serve(config.to_str().unwrap()).await;
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(error.contains(diagnostic), "{error}");
+        assert!(!error.contains("secret-marker"));
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn rejected_module_reports_failure_after_the_last_retry() {
     let output = serve("executor/failure.toml").await;
     assert!(!output.status.success());
@@ -380,4 +407,285 @@ max = 2
             assert_eq!(log.matches("model startup marker").count(), 2, "{log}");
         }
     }
+}
+
+#[tokio::test]
+#[ignore = "requires examples/database/compose.yaml"]
+async fn boa_database_external_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    let port = std::env::var("SPORE_DB_TEST_PORT").unwrap_or_else(|_| "18000".into());
+    let password = std::env::var("SPORE_DB_TEST_PASSWORD").unwrap();
+    let password = toml::Value::String(password);
+    let name = format!(
+        "boa_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    std::fs::write(
+        dir.path().join("client.js"),
+        include_str!("fixtures/database/client.js"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("peer.js"),
+        include_str!("fixtures/database/peer.js"),
+    )
+    .unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            r#"
+[logging]
+level="info"
+[[volume]]
+id="backup"
+path="."
+[[volume]]
+id="readonly"
+path="."
+read_only=true
+[runtime]
+module_dir="."
+[[database]]
+id="test"
+mode="external"
+endpoint="ws://127.0.0.1:{port}"
+namespace="spore_tests"
+database="{name}"
+[[database]]
+id="other"
+mode="external"
+endpoint="ws://127.0.0.1:{port}"
+namespace="spore_tests"
+database="{name}_other"
+[[channel]]
+id="ready"
+capacity=1
+[[module]]
+name="peer"
+entrypoint="peer.js"
+[[instance]]
+id="peer"
+module="peer"
+[[instance.scheduler]]
+min=1
+max=1
+restart = {{ policy = "on_failure", delay_ms = 0, max_retries = 1 }}
+[[module]]
+name="client"
+entrypoint="client.js"
+[[instance]]
+id="client"
+module="client"
+[[instance.vars]]
+password={password}
+database="{name}"
+port={port}
+[[instance.scheduler]]
+min=1
+max=1
+restart = {{ policy = "never" }}
+"#
+        ),
+    )
+    .unwrap();
+    let log_file = dir.path().join("serve.log");
+    let log = std::fs::File::create(&log_file).unwrap();
+    let status = tokio::time::timeout(
+        Duration::from_secs(15),
+        Command::new(env!("CARGO_BIN_EXE_spore"))
+            .kill_on_drop(true)
+            .args(["serve", "--config"])
+            .arg(&config)
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .status(),
+    )
+    .await;
+    let log = std::fs::read_to_string(log_file).unwrap();
+    assert!(
+        matches!(status, Ok(Ok(status)) if status.success())
+            && log.contains("database contract completed")
+            && log.contains("database peer restarted"),
+        "{log}"
+    );
+}
+
+#[tokio::test]
+async fn idle_database_groups_validate_credentials_before_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        dir.path().join("main.js"),
+        "throw Error('started idle group')",
+    )
+    .unwrap();
+    std::fs::write(
+        &config,
+        r#"
+[logging]
+[runtime]
+module_dir="."
+[[database]]
+id="idle"
+mode="external"
+endpoint="ws://127.0.0.1:1"
+username_env="SPORE_DB_IDLE_TEST_USER"
+password_env="SPORE_DB_IDLE_TEST_PASS"
+[[module]]
+name="idle"
+entrypoint="main.js"
+[[instance]]
+id="idle"
+module="idle"
+[[instance.scheduler]]
+min=0
+max=1
+"#,
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_spore"))
+        .env_remove("SPORE_DB_IDLE_TEST_USER")
+        .env_remove("SPORE_DB_IDLE_TEST_PASS")
+        .args(["serve", "--config"])
+        .arg(config)
+        .output()
+        .await
+        .unwrap();
+    let error = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        !run.status.success()
+            && error.contains("idle")
+            && error.contains("SPORE_DB_IDLE_TEST_USER"),
+        "{error}"
+    );
+    assert!(!String::from_utf8_lossy(&run.stdout).contains("Starting instance"));
+}
+
+#[tokio::test]
+#[ignore = "requires examples/database/compose.yaml"]
+async fn boa_database_reconnect_and_stop() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, BufReader, copy_bidirectional};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::oneshot;
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    let server_port: u16 = std::env::var("SPORE_DB_TEST_PORT")
+        .unwrap_or_else(|_| "18000".into())
+        .parse()
+        .unwrap();
+    let proxy = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = proxy.local_addr().unwrap().port();
+    let password = toml::Value::String(std::env::var("SPORE_DB_TEST_PASSWORD").unwrap());
+    let name = format!(
+        "life_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    std::fs::write(
+        dir.path().join("main.js"),
+        include_str!("fixtures/database/lifecycle.js"),
+    )
+    .unwrap();
+    let settings = format!(
+        r#"
+[logging]
+level="info"
+[runtime]
+module_dir="."
+[[database]]
+id="test"
+mode="external"
+endpoint="ws://127.0.0.1:{port}"
+namespace="spore_tests"
+database="{name}"
+[[module]]
+name="client"
+entrypoint="main.js"
+[[instance]]
+id="client"
+module="client"
+[[instance.vars]]
+password={password}
+database="{name}"
+verify=false
+[[instance.scheduler]]
+min=1
+max=1
+restart = {{ policy = "never" }}
+"#
+    );
+    std::fs::write(&config, &settings).unwrap();
+    let (disconnect, cut) = oneshot::channel::<()>();
+    let relay = tokio::spawn(async move {
+        let (mut client, _) = proxy.accept().await.unwrap();
+        let mut server = TcpStream::connect(("127.0.0.1", server_port))
+            .await
+            .unwrap();
+        tokio::select! {
+            _ = cut => {}
+            _ = copy_bidirectional(&mut client, &mut server) => panic!("test connection ended before cut"),
+        }
+        drop((client, server));
+        // Reconnect, then allow a second process to inspect the committed state.
+        for _ in 0..2 {
+            let (mut client, _) = proxy.accept().await.unwrap();
+            let mut server = TcpStream::connect(("127.0.0.1", server_port))
+                .await
+                .unwrap();
+            let _ = copy_bidirectional(&mut client, &mut server).await;
+        }
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spore"))
+        .kill_on_drop(true)
+        .args(["serve", "--config"])
+        .arg(&config)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut disconnect = Some(disconnect);
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if line.contains("disconnect test socket") {
+                disconnect.take().unwrap().send(()).unwrap();
+            }
+            if line.contains("waiting for stop") {
+                let sent = Command::new("kill")
+                    .args(["-INT", &child.id().unwrap().to_string()])
+                    .status()
+                    .await
+                    .unwrap();
+                assert!(sent.success());
+                return;
+            }
+        }
+        panic!("child exited before waiting for stop");
+    })
+    .await
+    .expect("test module failed to reach stop");
+    let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success());
+    std::fs::write(&config, settings.replace("verify=false", "verify=true")).unwrap();
+    let check = serve(config.to_str().unwrap()).await;
+    assert!(
+        check.status.success()
+            && String::from_utf8_lossy(&check.stdout).contains("rollback verified"),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    tokio::time::timeout(Duration::from_secs(5), relay)
+        .await
+        .unwrap()
+        .unwrap();
 }

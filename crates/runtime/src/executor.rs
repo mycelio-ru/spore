@@ -27,6 +27,7 @@ impl Executor {
         access: bindings::ChannelAccess,
         volumes: bindings::Volumes,
         models: ModelRegistry,
+        databases: crate::databases::Databases,
     ) -> Result<Self> {
         let root = root
             .join(".")
@@ -45,8 +46,16 @@ impl Executor {
             .job_executor(jobs.clone())
             .build()
             .map_err(|e| anyhow!("{e}"))?;
-        bindings::register(&mut ctx, &group.vars, stop, access, volumes, models)
-            .map_err(|e| e.into_erased(&mut ctx))?;
+        bindings::register(
+            &mut ctx,
+            &group.vars,
+            stop,
+            access,
+            volumes,
+            models,
+            databases,
+        )
+        .map_err(|e| e.into_erased(&mut ctx))?;
         let path = group
             .module
             .entrypoint
@@ -74,6 +83,7 @@ impl Executor {
             () = stopping => None,
             result = self.jobs.finish(promise, &mut self.ctx) => Some(result),
         };
+        bindings::database::finish(&mut self.ctx).await;
         let abort = !matches!(outcome, Some(Ok(())));
         let sessions = self
             .ctx

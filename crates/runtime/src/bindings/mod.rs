@@ -4,6 +4,7 @@ mod recorder;
 pub(crate) use media::Sessions;
 mod bytes;
 mod codec;
+pub(crate) mod database;
 mod volume;
 pub(crate) use volume::Volumes;
 mod canvas;
@@ -26,8 +27,10 @@ pub(crate) fn register(
     access: ChannelAccess,
     volumes: Volumes,
     models: ModelRegistry,
+    databases: crate::databases::Databases,
 ) -> JsResult<()> {
     ctx.insert_data(models);
+    database::register(ctx, databases)?;
     ctx.insert_data(std::cell::RefCell::new(Sessions::default()));
     ctx.register_global_class::<grabber::Grabber>()?;
     ctx.register_global_class::<recorder::Recorder>()?;

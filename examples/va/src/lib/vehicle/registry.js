@@ -55,7 +55,7 @@ export class Registry {
 
     /**
      *
-     * @param {Connection} db
+     * @param {Database} db
      */
     constructor(db) {
         this.#db = db
@@ -133,7 +133,7 @@ export class Registry {
      * @returns {VehicleEntity[]}
      */
     getVehiclesDetectedSince(since) {
-        return db.query(
+        return this.#db.query(
             ```
                 SELECT
                     *,

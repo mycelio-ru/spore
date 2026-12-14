@@ -1,0 +1,15 @@
+name: spore-database
+services:
+  surrealdb:
+    image: surrealdb/surrealdb:v4.1.0
+    command: ["start", "--bind", "0.0.0.0:8000", "memory"]
+    environment:
+      SURREAL_USER: root
+      SURREAL_PASS: ${SPORE_DB_TEST_PASSWORD:?set SPORE_DB_TEST_PASSWORD}
+    ports:
+      - "127.0.0.1:${SPORE_DB_TEST_PORT:-18000}:8000"
+    healthcheck:
+      test: ["CMD", "/surreal", "is-ready", "--endpoint", "http://127.0.0.1:8000"]
+      interval: 2s
+      timeout: 5s
+      retries: 20

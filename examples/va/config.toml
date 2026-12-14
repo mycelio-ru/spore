@@ -4,7 +4,8 @@ level = "debug"
 [metrics]
 enabled = true
 
-[database]
+[[database]]
+id = "vehicles"
 mode = "embedded"
 
 [runtime]

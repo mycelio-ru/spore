@@ -174,6 +174,7 @@ async fn named_fields_survive_three_instances_without_copying() -> anyhow::Resul
             },
             Default::default(),
             Default::default(),
+            Default::default(),
         )
         .map_err(|e| e.into_erased(&mut executor.ctx))?;
         tokio::time::timeout(Duration::from_secs(5), executor.run()).await??;
@@ -236,6 +237,7 @@ fn executors_share_sessions_by_model_id() -> Result<()> {
             },
             Default::default(),
             registry.clone(),
+            Default::default(),
         )
     };
     let first = new_instance()?;

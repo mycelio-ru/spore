@@ -1,4 +1,7 @@
+mod database;
 mod model;
+pub(crate) use database::parse_endpoint;
+pub use database::{DatabaseAuthEnv, DatabaseConfig, DatabaseMode};
 pub use model::{ModelConfig, ModelEngine, ModelProvider};
 
 use crate::instance::{InstanceGroup, Scale};
@@ -44,6 +47,7 @@ pub struct ConfigFile {
     channel: Vec<ChannelConfig>,
     volume: Vec<VolumeConfig>,
     model: Vec<model::ModelDeclaration>,
+    database: Option<toml::Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -79,6 +83,7 @@ pub struct FsVolume {
 }
 
 pub struct Config {
+    pub databases: BTreeMap<String, DatabaseConfig>,
     pub models: BTreeMap<String, ModelConfig>,
     pub volumes: BTreeMap<String, FsVolume>,
     pub module_dir: PathBuf,
@@ -183,6 +188,7 @@ impl ConfigFile {
             );
         }
         Ok(Config {
+            databases: database::resolve(self.database, config_dir)?,
             models: model::resolve(self.model, config_dir)?,
             volumes,
             module_dir,

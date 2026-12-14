@@ -41,6 +41,7 @@ fn instance(code: &str) -> Result<(Executor, Arc<Mutex<inference::Model>>, watch
         },
         Default::default(),
         registry,
+        Default::default(),
     )
     .map_err(|e| e.into_erased(&mut executor.ctx))?;
     Ok((executor, session, stop))

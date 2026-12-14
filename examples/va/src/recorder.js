@@ -11,7 +11,7 @@ let recorder = Recorder
     .build()
 
 let drawer = new Drawer()
-let vehicleRegistry = new Registry("")
+let vehicleRegistry = new Registry(Database.get("vehicles"))
 let prevTime
 
 try {

@@ -149,6 +149,14 @@ impl Tensor {
         }))
     }
 
+    /// Visit float32 elements in logical row-major order, including strided views.
+    pub fn iter_f32(&self) -> Option<impl ExactSizeIterator<Item = f32> + '_> {
+        match &self.0 {
+            Storage::Float32(array) => Some(array.iter().copied()),
+            Storage::Uint8(_) => None,
+        }
+    }
+
     pub fn dense_data(&self) -> TensorData<'_> {
         match &self.0 {
             Storage::Uint8(a) => TensorData::Uint8(row_major_data(a)),

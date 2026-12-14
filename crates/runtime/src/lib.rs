@@ -1,5 +1,6 @@
 mod bindings;
 pub mod config;
+mod databases;
 mod executor;
 pub mod instance;
 mod models;
@@ -56,6 +57,7 @@ impl Runtime {
             })
             .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
         let volumes = Rc::new(volumes);
+        let databases = databases::load(&config.databases).await?;
         let mut scheduler = Scheduler::new(config, Instant::now());
         let mut active = FuturesUnordered::new();
         let mut failure = None;
@@ -79,12 +81,21 @@ impl Runtime {
                 };
                 let volumes = volumes.clone();
                 let models = models.clone();
+                let databases = databases.clone();
                 active.push(async move {
                     info!(id = ?instance.id, group = %group.id, "Starting instance");
                     let result = async {
-                        Executor::new(&config.module_dir, group, stop, access, volumes, models)?
-                            .run()
-                            .await
+                        Executor::new(
+                            &config.module_dir,
+                            group,
+                            stop,
+                            access,
+                            volumes,
+                            models,
+                            databases,
+                        )?
+                        .run()
+                        .await
                     }
                     .await
                     .with_context(|| {

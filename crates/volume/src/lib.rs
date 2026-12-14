@@ -6,7 +6,7 @@ use rustix::io::Errno;
 use std::{
     ffi::OsStr,
     fs,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom},
     os::unix::ffi::OsStrExt,
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
@@ -69,14 +69,8 @@ impl Volume {
     }
 
     pub fn read_range(&self, path: &str, offset: u64, size: Option<u64>) -> Result<Vec<u8>> {
-        Self::validate(path)?;
-        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-        let dir = self.directory(parent, false)?;
-        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
-        let mut file = fs::File::from(openat(&dir, name, flags, Mode::empty())?);
-        let metadata = file.metadata()?;
-        ensure!(metadata.is_file(), "expected a regular file");
-        if size == Some(0) || (offset > 0 && offset >= metadata.len()) {
+        let mut file = self.open_read(path)?;
+        if size == Some(0) || (offset > 0 && offset >= file.metadata()?.len()) {
             return Ok(Vec::new());
         }
         if offset > 0 {
@@ -88,12 +82,28 @@ impl Volume {
         Ok(bytes)
     }
 
+    /// Open a regular file relative to this volume for sequential streaming.
+    pub fn open_read(&self, path: &str) -> Result<fs::File> {
+        Self::validate(path)?;
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let dir = self.directory(parent, false)?;
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        let file = fs::File::from(openat(&dir, name, flags, Mode::empty())?);
+        ensure!(file.metadata()?.is_file(), "expected a regular file");
+        Ok(file)
+    }
+
     pub fn ensure_writable(&self) -> Result<()> {
         ensure!(!self.read_only, "volume is read-only");
         Ok(())
     }
 
     pub fn write(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        self.write_from(path, bytes)
+    }
+
+    /// Publish the complete stream atomically under the same rules as a byte write.
+    pub fn write_from(&self, path: &str, mut input: impl Read) -> Result<()> {
         self.ensure_writable()?;
         Self::validate(path)?;
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -119,9 +129,8 @@ impl Volume {
                 result => result?,
             };
             let mut file = fs::File::from(fd);
-            let result = file
-                .write_all(bytes)
-                .and_then(|()| Ok(renameat(&dir, tmp, &dir, name)?));
+            let result = std::io::copy(&mut input, &mut file)
+                .and_then(|_| Ok(renameat(&dir, tmp, &dir, name)?));
             if result.is_err() {
                 unlinkat(&dir, tmp, AtFlags::empty())?;
             }

@@ -10,7 +10,7 @@ let vehicleChannel = Channel.get("vehicle")
 let yolo = new Yolo()
 let paddleOCR = new PaddleOCR()
 
-let vehicleRegistry = new Registry(Database)
+let vehicleRegistry = new Registry(Database.get("vehicles"))
 
 let licensePlateMinConfidence = Instance.getVar("license_plate_min_confidence")
 let licensePlateTextMinConfidence = Instance.getVar("license_plate_text_min_confidence")
