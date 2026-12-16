@@ -13,6 +13,7 @@ default = ["metrics-protobuf", "cuda", "cli/cuda"]
 cuda = ["cli/cuda"]
 
 [dependencies]
+inference = { path = "../inference" }
 cli = { path = "../cli", default-features = false }
 tokio = { workspace = true }
 anyhow = { workspace = true }

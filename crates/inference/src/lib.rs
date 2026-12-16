@@ -4,3 +4,4 @@ mod model;
 mod onnx;
 
 pub use model::{Model, ModelProvider};
+pub use onnx::library::shutdown;

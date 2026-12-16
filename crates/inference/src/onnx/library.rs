@@ -1,23 +1,34 @@
 use anyhow::{Context, Result, ensure};
 use libloading::Library;
-use once_cell::sync::OnceCell;
+use ort::environment::Environment;
 use std::{
     env,
     ffi::CStr,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
-pub(super) fn init() -> Result<()> {
-    static INITIALIZED: OnceCell<()> = OnceCell::new();
-    INITIALIZED.get_or_try_init(|| {
-        let exe = env::current_exe()?;
-        let dir = exe.parent().context("resolve executable directory")?;
-        let path = library_path(dir);
-        tracing::info!(path = %path.display(), "Loading ONNX Runtime");
-        load(&path)
-            .with_context(|| format!("load ONNX Runtime from {} (ORT_DYLIB_PATH)", path.display()))
-    })?;
-    Ok(())
+static ENVIRONMENT: Mutex<Option<Environment>> = Mutex::new(None);
+
+pub(super) fn init() -> Result<Environment> {
+    let mut slot = ENVIRONMENT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(environment) = slot.as_ref() {
+        return Ok(environment.clone());
+    }
+    let exe = env::current_exe()?;
+    let dir = exe.parent().context("resolve executable directory")?;
+    let path = library_path(dir);
+    tracing::info!(path = %path.display(), "Loading ONNX Runtime");
+    let environment = load(&path)
+        .with_context(|| format!("load ONNX Runtime from {} (ORT_DYLIB_PATH)", path.display()))?;
+    *slot = Some(environment.clone());
+    Ok(environment)
+}
+
+/// Release the process-wide environment after the last model and worker have stopped.
+/// ONNX Runtime allows a single environment per process, so this is the final inference call.
+pub fn shutdown() {
+    ENVIRONMENT.lock().unwrap_or_else(|e| e.into_inner()).take();
 }
 
 fn library_path(exe_dir: &Path) -> PathBuf {
@@ -41,9 +52,7 @@ fn library_path(exe_dir: &Path) -> PathBuf {
     if adjacent.exists() { adjacent } else { path }
 }
 
-fn load(path: &Path) -> Result<()> {
-    // ort rc.12 constructs loader errors via its own C API while holding its
-    // initialization lock. Check the library before entering that lock.
+fn load(path: &Path) -> Result<Environment> {
     // SAFETY: this is the native runtime selected by the operator. OrtGetApiBase
     // has a stable C ABI. Its version string and API tables live with the library.
     let library = unsafe { Library::new(path) }?;
@@ -69,6 +78,5 @@ fn load(path: &Path) -> Result<()> {
         );
     }
     // The handle remains live until ort has acquired its own reference.
-    ort::init_from(path)?.commit();
-    Ok(())
+    Ok(ort::init_from(path)?.build()?)
 }

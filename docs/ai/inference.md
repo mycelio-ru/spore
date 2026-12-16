@@ -130,7 +130,7 @@ path = "./model/double.onnx"
 
 #### 2.4.9.1. Перевести создание сессий на API 19 ☐
 
-В `crates/inference` выбрать `ort` 2.0.0-rc.12 с `load-dynamic`, `api-19` и `ndarray`. Для CPU использовать обычный `Session::builder()`: применяемый сейчас `with_auto_device(PreferCPU)` требует API 22. Для CUDA сохранить явную регистрацию провайдера с `device_id` и ошибкой при неудаче. Проверить граф Cargo features для CPU- и CUDA-сборок: итоговый `ort::MINOR_VERSION` в обеих должен равняться 19. [Зависимости](../../crates/inference/Cargo.toml) · [Создание сессии](../../crates/inference/src/onnx.rs)
+В `crates/inference` выбрать `ort` 2.0.0-rc.15 с `load-dynamic`, `api-19` и `ndarray`. Для CPU использовать обычный `Session::builder(&environment)`: применяемый сейчас `with_auto_device(PreferCPU)` требует API 22. Для CUDA сохранить явную регистрацию провайдера с `device_id` и ошибкой при неудаче. Проверить граф Cargo features для CPU- и CUDA-сборок: итоговый `ort::MINOR_VERSION` в обеих должен равняться 19. [Зависимости](../../crates/inference/Cargo.toml) · [Создание сессии](../../crates/inference/src/onnx.rs)
 
 #### 2.4.9.2. Проверять совместимость при загрузке библиотеки ☐
 

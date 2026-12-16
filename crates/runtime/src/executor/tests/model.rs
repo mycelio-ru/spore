@@ -145,7 +145,6 @@ fn stopping_instance_releases_waiters_and_dispatched_work() -> Result<()> {
             blocker.await??;
             // A barrier on the sole blocking thread waits for queued work to drain.
             tokio::task::spawn_blocking(|| ()).await?;
-            boa_gc::force_collect();
             assert!(weak.upgrade().is_none(), "model retained after stop");
             Ok(())
         })

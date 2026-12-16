@@ -1,4 +1,4 @@
-mod library;
+pub(crate) mod library;
 
 use crate::ModelProvider;
 use anyhow::{Context, Result, bail, ensure};
@@ -31,8 +31,8 @@ impl OnnxSession {
                 bail!("CUDA support requires a build with the 'cuda' feature")
             }
         };
-        library::init()?;
-        let builder = Session::builder()?;
+        let environment = library::init()?;
+        let builder = Session::builder(&environment)?;
         let mut builder = match cuda {
             Some(cuda) => builder
                 .with_execution_providers([cuda])

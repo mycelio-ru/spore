@@ -16,7 +16,7 @@ python3 -m venv /tmp/spore-inference-venv
 
 ### Проверка CPU-сессии на Rust
 
-Для Linux x86_64 проверена пара `ort = 2.0.0-rc.12` (C API 23) и ONNX Runtime CPU 1.23.2. Из корня репозитория скачайте официальный CPU-архив и оставьте переменную `ORT_DYLIB_PATH` в окружении для последующих команд. [Релиз ONNX Runtime 1.23.2](https://github.com/microsoft/onnxruntime/releases/tag/v1.23.2)
+Для Linux x86_64 проверена пара `ort = 2.0.0-rc.15` (C API 23) и ONNX Runtime CPU 1.23.2. Из корня репозитория скачайте официальный CPU-архив и оставьте переменную `ORT_DYLIB_PATH` в окружении для последующих команд. [Релиз ONNX Runtime 1.23.2](https://github.com/microsoft/onnxruntime/releases/tag/v1.23.2)
 
 ```sh
 curl -fL https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz -o /tmp/onnxruntime-linux-x64-1.23.2.tgz
@@ -75,7 +75,7 @@ cargo run --locked -p spore -- serve --config examples/project/inference/yolo.to
 
 В готовом архиве `spore-cuda-linux-x86_64.tar.gz` уже есть ONNX Runtime и тестовая модель. После распаковки перейдите в каталог `spore-cuda-linux-x86_64/example` и выполните `../spore serve --config cuda.toml`. Команда `../spore serve` из того же каталога запускает CPU-пример из `config.toml`. Переменная `ORT_DYLIB_PATH` имеет приоритет над библиотекой в архиве.
 
-Для Linux x86_64 подготовьте модель по инструкции выше. Сборка Spore использует `ort` 2.0.0-rc.12 с динамической загрузкой C API 23. Для запуска нужен GPU-архив ONNX Runtime 1.23.2, библиотеки CUDA 12.x и cuDNN 9.x, доступные системному загрузчику. Для режима совместимости CUDA 12.x на Linux NVIDIA указывает минимальную версию драйвера 525.60.13. Выберите драйвер с поддержкой конкретной видеокарты и установленной версии CUDA. [Архивы ONNX Runtime](https://github.com/microsoft/onnxruntime/releases/expanded_assets/v1.23.2) · [Зависимости CUDA-провайдера](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html#requirements) · [Таблица драйверов NVIDIA](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-toolkit-release-notes/index.html#cuda-driver)
+Для Linux x86_64 подготовьте модель по инструкции выше. Сборка Spore использует `ort` 2.0.0-rc.15 с динамической загрузкой C API 23. Для запуска нужен GPU-архив ONNX Runtime 1.23.2, библиотеки CUDA 12.x и cuDNN 9.x, доступные системному загрузчику. Для режима совместимости CUDA 12.x на Linux NVIDIA указывает минимальную версию драйвера 525.60.13. Выберите драйвер с поддержкой конкретной видеокарты и установленной версии CUDA. [Архивы ONNX Runtime](https://github.com/microsoft/onnxruntime/releases/expanded_assets/v1.23.2) · [Зависимости CUDA-провайдера](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html#requirements) · [Таблица драйверов NVIDIA](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-toolkit-release-notes/index.html#cuda-driver)
 
 ```sh
 cargo build --locked --release -p spore --features cuda

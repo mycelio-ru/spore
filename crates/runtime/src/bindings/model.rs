@@ -10,14 +10,17 @@ use boa_engine::{
     property::Attribute,
 };
 use boa_gc::{Finalize, Trace};
-use std::{cell::RefCell, sync::Arc};
+use std::{
+    cell::RefCell,
+    sync::{Arc, Weak},
+};
 use tokio::{sync::Mutex, task::JoinSet};
 
 #[derive(Trace, Finalize, JsData)]
 pub(super) struct Model {
     id: String,
-    #[unsafe_ignore_trace] // The ONNX session contains only native data.
-    session: Arc<Mutex<inference::Model>>,
+    #[unsafe_ignore_trace] // The registry owns the session independently of JS garbage collection.
+    session: Weak<Mutex<inference::Model>>,
     #[unsafe_ignore_trace]
     metrics: Option<Arc<ModelMetrics>>,
 }
@@ -33,7 +36,7 @@ fn get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .get_data::<ModelRegistry>()
         .expect("registered model registry")
         .get(&id)
-        .cloned()
+        .map(Arc::downgrade)
         .ok_or_else(|| JsNativeError::reference().with_message(format!("unknown model '{id}'")))?;
     let metrics = ctx
         .get_data::<Arc<MetricCatalog>>()
@@ -57,12 +60,15 @@ async fn run(this: &JsValue, args: &[JsValue], ctx: &RefCell<&mut Context>) -> J
             object.downcast_ref::<Model>().map(|model| {
                 (
                     model.id.clone(),
-                    model.session.clone(),
+                    model.session.upgrade(),
                     model.metrics.clone(),
                 )
             })
         })
         .ok_or_else(|| JsNativeError::typ().with_message("expected Model"))?;
+    let session = session.ok_or_else(|| {
+        JsNativeError::reference().with_message(format!("model '{id}' has been released"))
+    })?;
     let input = tensor::native(args.get_or_undefined(0))?;
     let queue = metrics.as_ref().and_then(|m| m.queue.as_ref());
     let start = queue.map(|_| std::time::Instant::now());
