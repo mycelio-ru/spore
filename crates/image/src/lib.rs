@@ -1,10 +1,18 @@
 use anyhow::{Result, ensure};
 use ndarray::ArcArray3;
+use std::time::Instant;
 
 /// A packed RGB8 frame, shared between instances as `Arc<Image>`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Image {
     pixels: ArcArray3<u8>,
+    captured_at: Option<Instant>,
+}
+
+impl PartialEq for Image {
+    fn eq(&self, other: &Self) -> bool {
+        self.pixels == other.pixels
+    }
 }
 
 impl Image {
@@ -14,7 +22,10 @@ impl Image {
         ensure!(width > 0 && height > 0, "frame dimensions must be positive");
         let pixels = ArcArray3::from_shape_vec((height as usize, width as usize, 3), pixels)
             .map_err(|_| anyhow::anyhow!("invalid pixel length for {width}x{height} RGB8 frame"))?;
-        Ok(Self { pixels })
+        Ok(Self {
+            pixels,
+            captured_at: None,
+        })
     }
 
     /// Adopt a packed HWC view, including one starting partway through its allocation.
@@ -33,7 +44,10 @@ impl Image {
         );
         ensure!(channels == 3, "expected three RGB channels");
         if pixels.is_standard_layout() {
-            return Ok(Self { pixels });
+            return Ok(Self {
+                pixels,
+                captured_at: None,
+            });
         }
         let mut packed = Vec::new();
         packed.try_reserve_exact(pixels.len())?;
@@ -79,7 +93,18 @@ impl Image {
             let start = (row as usize * self.width() as usize + x as usize) * 3;
             pixels.extend_from_slice(&source[start..start + width as usize * 3]);
         }
-        Self::from_rgb8(width, height, pixels)
+        let mut cropped = Self::from_rgb8(width, height, pixels)?;
+        cropped.captured_at = self.captured_at;
+        Ok(cropped)
+    }
+
+    pub fn with_capture_time(mut self, captured_at: Instant) -> Self {
+        self.captured_at = Some(captured_at);
+        self
+    }
+
+    pub fn captured_at(&self) -> Option<Instant> {
+        self.captured_at
     }
 
     pub fn width(&self) -> u32 {

@@ -1,7 +1,7 @@
 [logging]
 level = "debug"
 
-[metrics]
+[system.metrics]
 enabled = true
 
 [[database]]

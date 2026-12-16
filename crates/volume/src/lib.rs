@@ -1,3 +1,4 @@
+pub mod metrics;
 use anyhow::{Result, ensure};
 use rustix::fs::{
     AtFlags, Dir, FileType, Mode, OFlags, mkdirat, open, openat, renameat, statat, unlinkat,
@@ -21,16 +22,26 @@ const CHILD_DIR: OFlags = DIRECTORY.union(OFlags::NOFOLLOW);
 const STAGING_PREFIX: &[u8] = b".spore-\xff";
 
 pub struct Volume {
+    metrics: metrics::Metrics,
     root: fs::File,
     read_only: bool,
 }
 
 impl Volume {
     pub fn open(path: &Path, read_only: bool) -> Result<Self> {
+        Self::open_with_metrics(path, read_only, Default::default())
+    }
+
+    pub fn open_with_metrics(
+        path: &Path,
+        read_only: bool,
+        metrics: metrics::Metrics,
+    ) -> Result<Self> {
         if !read_only {
             fs::create_dir_all(path)?;
         }
         Ok(Self {
+            metrics,
             read_only,
             root: open(path, DIRECTORY, Mode::empty())?.into(),
         })
@@ -69,17 +80,33 @@ impl Volume {
     }
 
     pub fn read_range(&self, path: &str, offset: u64, size: Option<u64>) -> Result<Vec<u8>> {
-        let mut file = self.open_read(path)?;
-        if size == Some(0) || (offset > 0 && offset >= file.metadata()?.len()) {
-            return Ok(Vec::new());
-        }
-        if offset > 0 {
-            file.seek(SeekFrom::Start(offset))?;
-        }
-        let mut bytes = Vec::new();
-        file.take(size.unwrap_or(u64::MAX))
-            .read_to_end(&mut bytes)?;
-        Ok(bytes)
+        self.metrics.measure("read", || {
+            let mut file = self.open_read(path)?;
+            if size == Some(0) || (offset > 0 && offset >= file.metadata()?.len()) {
+                return Ok(Vec::new());
+            }
+            if offset > 0 {
+                file.seek(SeekFrom::Start(offset))?;
+            }
+            let mut bytes = Vec::new();
+            file.take(size.unwrap_or(u64::MAX))
+                .read_to_end(&mut bytes)?;
+            if let Some(io) = &self.metrics.io {
+                io.read_bytes.inc_by(bytes.len() as u64);
+            }
+            Ok(bytes)
+        })
+    }
+
+    /// Stream a whole file to a consumer without buffering it in memory.
+    pub fn read_into(&self, path: &str, out: &mut impl std::io::Write) -> Result<u64> {
+        self.metrics.measure("read", || {
+            let bytes = std::io::copy(&mut self.open_read(path)?, out)?;
+            if let Some(io) = &self.metrics.io {
+                io.read_bytes.inc_by(bytes);
+            }
+            Ok(bytes)
+        })
     }
 
     /// Open a regular file relative to this volume for sequential streaming.
@@ -94,7 +121,11 @@ impl Volume {
     }
 
     pub fn ensure_writable(&self) -> Result<()> {
-        ensure!(!self.read_only, "volume is read-only");
+        if self.read_only {
+            return self
+                .metrics
+                .measure("write", || anyhow::bail!("volume is read-only"));
+        }
         Ok(())
     }
 
@@ -103,8 +134,18 @@ impl Volume {
     }
 
     /// Publish the complete stream atomically under the same rules as a byte write.
-    pub fn write_from(&self, path: &str, mut input: impl Read) -> Result<()> {
+    pub fn write_from(&self, path: &str, input: impl Read) -> Result<()> {
         self.ensure_writable()?;
+        self.metrics.measure("write", || {
+            let bytes = self.publish(path, input)?;
+            if let Some(io) = &self.metrics.io {
+                io.written_bytes.inc_by(bytes);
+            }
+            Ok(())
+        })
+    }
+
+    fn publish(&self, path: &str, mut input: impl Read) -> Result<u64> {
         Self::validate(path)?;
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
         let dir = self.directory(parent, true)?;
@@ -129,8 +170,10 @@ impl Volume {
                 result => result?,
             };
             let mut file = fs::File::from(fd);
-            let result = std::io::copy(&mut input, &mut file)
-                .and_then(|_| Ok(renameat(&dir, tmp, &dir, name)?));
+            let result = std::io::copy(&mut input, &mut file).and_then(|bytes| {
+                renameat(&dir, tmp, &dir, name)?;
+                Ok(bytes)
+            });
             if result.is_err() {
                 unlinkat(&dir, tmp, AtFlags::empty())?;
             }
@@ -139,6 +182,10 @@ impl Volume {
     }
 
     pub fn list(&self) -> Result<Vec<String>> {
+        self.metrics.measure("find", || self.list_files())
+    }
+
+    fn list_files(&self) -> Result<Vec<String>> {
         let mut files = Vec::new();
         let mut dirs = vec![String::new()];
         while let Some(prefix) = dirs.pop() {

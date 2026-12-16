@@ -1,6 +1,9 @@
 [logging]
 level = "info"
 
+[system.metrics]
+enabled = true
+
 [runtime]
 module_dir = "./src"
 

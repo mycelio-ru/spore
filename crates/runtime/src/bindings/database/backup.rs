@@ -8,24 +8,21 @@ async fn write_dump(
     volume: Arc<volume::Volume>,
     path: String,
     mut chunks: impl futures_util::Stream<Item = database::surrealdb::Result<Vec<u8>>> + Unpin,
-) -> JsResult<()> {
+) -> anyhow::Result<()> {
     use tokio::io::AsyncWriteExt;
-    let temp = tempfile::NamedTempFile::new().map_err(error)?;
+    let temp = tempfile::NamedTempFile::new()?;
     let (file, temp) = temp.into_parts();
     let mut out = tokio::fs::File::from_std(file);
     while let Some(chunk) = db
         .request(async { chunks.next().await.transpose() })
-        .await
-        .map_err(error)?
+        .await?
     {
-        out.write_all(&chunk).await.map_err(error)?;
+        out.write_all(&chunk).await?;
     }
-    out.flush().await.map_err(error)?;
+    out.flush().await?;
     drop(out);
     tokio::task::spawn_blocking(move || volume.write_from(&path, std::fs::File::open(&temp)?))
-        .await
-        .map_err(error)?
-        .map_err(error)?;
+        .await??;
     Ok(())
 }
 
@@ -41,17 +38,16 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
                     async move |_| {
                         let temp = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
                             let mut temp = tempfile::NamedTempFile::new()?;
-                            std::io::copy(&mut volume.open_read(&path)?, temp.as_file_mut())?;
+                            volume.read_into(&path, temp.as_file_mut())?;
                             Ok(temp.into_temp_path())
                         })
                         .await
                         .map_err(error)?
                         .map_err(error)?;
                         let lease = scope.lease().await?;
-                        scope
-                            .db
-                            .request(lease.client().import(&*temp))
-                            .await
+                        let request = scope.metrics.start("import");
+                        request
+                            .finish(scope.db.request(lease.client().import(&*temp)).await)
                             .map_err(error)?;
                         Ok(JsValue::undefined())
                     },
@@ -114,12 +110,21 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
                                     _ => return Err(invalid("unknown export option")),
                                 };
                             }
-                            let chunks = scope.db.request(export).await.map_err(error)?;
+                            let request = scope.metrics.start(name);
+                            let chunks = match scope.db.request(export).await {
+                                Ok(chunks) => chunks,
+                                Err(e) => {
+                                    return Err(error(request.failed(e)).into());
+                                }
+                            };
                             drop(lease);
                             if let Some((volume, path)) = file {
-                                write_dump(&scope.db, volume, path, chunks).await?;
+                                request
+                                    .finish(write_dump(&scope.db, volume, path, chunks).await)
+                                    .map_err(error)?;
                                 Ok(JsValue::undefined())
                             } else {
+                                request.end("ok");
                                 streams::cursor(
                                     chunks
                                         .map(|chunk| Ok(Value::Bytes(chunk?.into())))

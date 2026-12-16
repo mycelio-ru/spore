@@ -127,7 +127,7 @@ impl Grabber {
                         );
                         *eof = true;
                     }
-                    Ok(frame)
+                    Ok(frame.map(Arc::new))
                 });
                 if result.is_err() {
                     child.stop();
@@ -144,7 +144,7 @@ impl Grabber {
 
 // FFmpeg's P6 encoder emits three header lines followed by tightly packed RGB24.
 // Consume exactly the header delimiters: the first pixel can itself be whitespace.
-fn read_frame(reader: &mut impl BufRead) -> Result<Option<Arc<Image>>> {
+fn read_frame(reader: &mut impl BufRead) -> Result<Option<Image>> {
     let mut line = String::new();
     if reader.read_line(&mut line)? == 0 {
         return Ok(None);
@@ -174,5 +174,5 @@ fn read_frame(reader: &mut impl BufRead) -> Result<Option<Arc<Image>>> {
     reader
         .read_exact(&mut pixels)
         .context("incomplete RGB24 frame")?;
-    Ok(Some(Arc::new(Image::from_rgb8(width, height, pixels)?)))
+    Ok(Some(Image::from_rgb8(width, height, pixels)?))
 }

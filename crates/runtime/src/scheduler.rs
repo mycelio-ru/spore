@@ -29,10 +29,11 @@ impl Default for RestartConfig {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitReason {
     Completed,
     Failed,
+    Stopped,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -107,7 +108,7 @@ impl<'a> Scheduler<'a> {
         let retry = match restart.policy {
             RestartPolicy::Never => false,
             RestartPolicy::OnFailure => reason == ExitReason::Failed,
-            RestartPolicy::Always => true,
+            RestartPolicy::Always => reason != ExitReason::Stopped,
         };
         if retry && slot.retries_left > 0 {
             slot.retries_left -= 1;

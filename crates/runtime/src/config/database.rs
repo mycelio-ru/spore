@@ -1,3 +1,4 @@
+use crate::metrics::{Binding, Entity, MetricCatalog};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,7 @@ pub struct DatabaseAuthEnv {
 pub(super) fn resolve(
     declarations: Option<Value>,
     config_dir: &Path,
+    metrics: &mut MetricCatalog,
 ) -> Result<BTreeMap<String, DatabaseConfig>> {
     let mut databases = BTreeMap::new();
     let Some(declarations) = declarations else {
@@ -42,6 +44,13 @@ pub(super) fn resolve(
         };
         let id = take_string(&mut fields, "id")?.context("missing database id")?;
         ensure!(!databases.contains_key(&id), "duplicate database '{id}'");
+        let bindings: Vec<Binding> = match fields.remove("metrics") {
+            Some(value) => value.try_into().map_err(|_| {
+                anyhow!("database '{id}'.metrics: expected [[database.metrics]] with registry and collect options")
+            })?,
+            None => Vec::new(),
+        };
+        metrics.bind(Entity::Database, &id, bindings)?;
         let config =
             settings(fields, config_dir).map_err(|error| anyhow!("database '{id}': {error}"))?;
         databases.insert(id, config);

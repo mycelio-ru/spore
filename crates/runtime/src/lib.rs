@@ -3,6 +3,7 @@ pub mod config;
 mod databases;
 mod executor;
 pub mod instance;
+pub mod metrics;
 mod models;
 pub mod module;
 pub mod scheduler;
@@ -31,7 +32,11 @@ impl Runtime {
             config
                 .channels
                 .iter()
-                .map(|(id, buffer)| (id.clone(), Rc::new(RefCell::new(Channel::new(*buffer)))))
+                .map(|(id, buffer)| {
+                    let metrics = config.metrics.channels.get(id).cloned().unwrap_or_default();
+                    let channel = Channel::with_metrics(*buffer, metrics);
+                    (id.clone(), Rc::new(RefCell::new(channel)))
+                })
                 .collect(),
         );
         Self { config, channels }
@@ -49,15 +54,24 @@ impl Runtime {
             .volumes
             .iter()
             .map(|(id, settings)| {
-                let volume = volume::Volume::open(&settings.path, settings.read_only)
-                    .with_context(|| {
-                        format!("open volume '{id}' at {}", settings.path.display())
-                    })?;
+                let instruments = config.metrics.volumes.get(id).cloned().unwrap_or_default();
+                let volume = volume::Volume::open_with_metrics(
+                    &settings.path,
+                    settings.read_only,
+                    instruments,
+                )
+                .with_context(|| format!("open volume '{id}' at {}", settings.path.display()))?;
                 Ok((id.clone(), std::sync::Arc::new(volume)))
             })
             .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
         let volumes = Rc::new(volumes);
-        let databases = databases::load(&config.databases).await?;
+        let databases = databases::load(&config.databases, &config.metrics).await?;
+        let resources = bindings::Resources {
+            volumes,
+            models,
+            databases,
+            metrics: config.metrics.clone(),
+        };
         let mut scheduler = Scheduler::new(config, Instant::now());
         let mut active = FuturesUnordered::new();
         let mut failure = None;
@@ -65,7 +79,7 @@ impl Runtime {
             if *stop.borrow() {
                 let stopping = scheduler.shutdown();
                 debug!(?stopping, "Stopping instances");
-                while let Some((_id, result)) = active.next().await {
+                while let Some((_id, _, result)) = active.next().await {
                     if let Err(error) = result {
                         failure.get_or_insert(error);
                     }
@@ -79,23 +93,15 @@ impl Runtime {
                     id: instance.id,
                     channels: self.channels.clone(),
                 };
-                let volumes = volumes.clone();
-                let models = models.clone();
-                let databases = databases.clone();
+                let resources = resources.clone();
+                let metrics = config.metrics.instances.get(&group.id);
                 active.push(async move {
+                    let mut run = metrics.map(|m| m.start());
                     info!(id = ?instance.id, group = %group.id, "Starting instance");
                     let result = async {
-                        Executor::new(
-                            &config.module_dir,
-                            group,
-                            stop,
-                            access,
-                            volumes,
-                            models,
-                            databases,
-                        )?
-                        .run()
-                        .await
+                        Executor::new(&config.module_dir, group, stop, access, resources)?
+                            .run()
+                            .await
                     }
                     .await
                     .with_context(|| {
@@ -106,7 +112,14 @@ impl Runtime {
                             group.module.entrypoint.display()
                         )
                     });
-                    (instance.id, result)
+                    if let Some(run) = &mut run {
+                        run.reason = match &result {
+                            Ok(ExitReason::Completed) => "completed",
+                            Ok(ExitReason::Stopped) => "stopped",
+                            _ => "failed",
+                        };
+                    }
+                    (instance.id, metrics, result)
                 });
             }
             let deadline = scheduler.next_start();
@@ -116,11 +129,12 @@ impl Runtime {
             tokio::select! {
                 changed = stop.changed() => { changed.context("stop signal disconnected")?; }
                 () = async { if let Some(at) = deadline { tokio::time::sleep_until(at.into()).await; } }, if deadline.is_some() => {}
-                Some((id, result)) = active.next(), if !active.is_empty() => {
-                    let reason = if result.is_ok() { ExitReason::Completed } else { ExitReason::Failed };
+                Some((id, metrics, result)) = active.next(), if !active.is_empty() => {
+                    let reason = result.as_ref().copied().unwrap_or(ExitReason::Failed);
                     let retry = scheduler.on_exit(id, reason, Instant::now());
+                    if retry && let Some(metrics) = metrics { metrics.restart(); }
                     match result {
-                        Ok(()) => info!(?id, "Instance completed"),
+                        Ok(_) => info!(?id, "Instance completed"),
                         Err(err) => {
                             error!(?id, retry, "{err:#}");
                             if !retry { failure = Some(err); }

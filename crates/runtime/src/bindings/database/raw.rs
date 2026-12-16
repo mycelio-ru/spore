@@ -38,13 +38,20 @@ impl Class for Raw {
         Err(invalid("use db.selectRaw()"))
     }
 }
-async fn stats(db: &Database, query: Query<'_, Any>) -> anyhow::Result<Value> {
-    let mut response = db.request(query.with_stats()).await?;
+async fn stats(scope: &Scope, query: Query<'_, Any>) -> anyhow::Result<Value> {
+    let request = scope.metrics.start("queryStats");
+    let mut response = match scope.db.request(query.with_stats()).await {
+        Ok(r) => r,
+        Err(e) => return request.finish(Err(e)),
+    };
+    let mut failed = false;
     let mut results = Array::with_capacity(response.num_statements());
     for i in 0..response.num_statements() {
-        let (stats, value) = response
-            .take::<Value>(i)
-            .ok_or_else(|| anyhow::anyhow!("missing statement {i}"))?;
+        let Some((stats, value)) = response.take::<Value>(i) else {
+            return request.finish(Err(anyhow::anyhow!("missing statement {i}")));
+        };
+        scope.metrics.statement(stats.execution_time);
+        failed |= value.is_err();
         let mut row = Object::new();
         row.insert(
             "executionTimeMs",
@@ -56,6 +63,7 @@ async fn stats(db: &Database, query: Query<'_, Any>) -> anyhow::Result<Value> {
         };
         results.push(Value::Object(row));
     }
+    request.end(if failed { "statement_error" } else { "ok" });
     Ok(Value::Array(results))
 }
 pub(super) fn methods(c: &mut ClassBuilder<'_>) {
@@ -69,10 +77,9 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
                 Ok(JsPromise::from_async_fn(
                     async move |ctx| {
                         let lease = scope.lease().await?;
-                        let result = scope
-                            .db
-                            .request(lease.client().select_raw(target))
-                            .await
+                        let request = scope.metrics.start("selectRaw");
+                        let result = request
+                            .finish(scope.db.request(lease.client().select_raw(target)).await)
                             .map_err(error)?;
                         Ok(Raw::from_data(Raw(result), &mut ctx.borrow_mut())?.into())
                     },
@@ -95,7 +102,7 @@ pub(super) fn query_stats(c: &mut ClassBuilder<'_>) {
                 Ok(JsPromise::from_async_fn(
                     async move |ctx| {
                         let lease = scope.lease().await?;
-                        let result = stats(&scope.db, lease.query(&sql, params)).await;
+                        let result = stats(&scope, lease.query(&sql, params)).await;
                         value::output(
                             result.map_err(error)?,
                             scope.typed_results,

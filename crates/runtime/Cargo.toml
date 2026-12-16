@@ -5,9 +5,17 @@ edition.workspace = true
 publish = false
 
 [features]
+metrics-push = ["metrics-protobuf", "dep:base64", "dep:reqwest", "dep:rustix"]
+default = ["metrics-protobuf"]
+metrics-protobuf = []
+coarse-timer = ["prometheus/nightly"]
 cuda = ["inference/cuda"]
+process = ["prometheus/process"]
 
 [dependencies]
+base64 = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+prometheus.workspace = true
 anyhow.workspace = true
 boa_engine.workspace = true
 boa_gc.workspace = true
@@ -20,7 +28,7 @@ tempfile = "3"
 tensor = { path = "../tensor" }
 media = { path = "../media" }
 ndarray.workspace = true
-url = "2"
+url.workspace = true
 futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -28,3 +36,9 @@ toml.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 volume = { path = "../volume" }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, optional = true }
+
+[dev-dependencies]
+protobuf.workspace = true

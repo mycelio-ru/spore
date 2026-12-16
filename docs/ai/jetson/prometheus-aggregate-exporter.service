@@ -1,0 +1,12 @@
+[Unit]
+Description=Publish Jetson and Spore metrics
+After=network.target jetson-exporter.service
+
+[Service]
+DynamicUser=yes
+ExecStart=/opt/nvp/metrics/prometheus-aggregate-exporter -server.bind=:9102 -targets.label=false -targets.up=false -targets.scrape.timeout=3000 -targets=jetson=http://127.0.0.1:9103/metrics,spore=http://127.0.0.1:9091/metrics
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

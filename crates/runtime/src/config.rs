@@ -5,6 +5,7 @@ pub use database::{DatabaseAuthEnv, DatabaseConfig, DatabaseMode};
 pub use model::{ModelConfig, ModelEngine, ModelProvider};
 
 use crate::instance::{InstanceGroup, Scale};
+use crate::metrics::{Binding, Entity, MetricCatalog, SystemConfig};
 use crate::module::Module;
 use crate::scheduler::RestartConfig;
 use anyhow::{Result, bail, ensure};
@@ -21,7 +22,17 @@ struct RuntimeSettings {
 }
 
 #[derive(Deserialize)]
+struct ModuleDeclaration {
+    #[serde(flatten)]
+    module: Module,
+    #[serde(default)]
+    metrics: Vec<Binding>,
+}
+
+#[derive(Deserialize)]
 struct GroupConfig {
+    #[serde(default)]
+    metrics: Vec<Binding>,
     id: String,
     module: String,
     #[serde(default)]
@@ -42,7 +53,11 @@ struct SchedulerConfig {
 #[serde(default)]
 pub struct ConfigFile {
     runtime: RuntimeSettings,
-    module: Vec<Module>,
+    module: Vec<ModuleDeclaration>,
+    system: SystemConfig,
+    metrics: Option<toml::Value>,
+    #[serde(flatten)]
+    other: toml::Table,
     instance: Vec<GroupConfig>,
     channel: Vec<ChannelConfig>,
     volume: Vec<VolumeConfig>,
@@ -60,6 +75,8 @@ enum Policy {
 
 #[derive(Deserialize)]
 struct ChannelConfig {
+    #[serde(default)]
+    metrics: Vec<Binding>,
     id: String,
     capacity: usize,
     #[serde(default)]
@@ -68,6 +85,8 @@ struct ChannelConfig {
 
 #[derive(Deserialize)]
 struct VolumeConfig {
+    #[serde(default)]
+    metrics: Vec<Binding>,
     id: String,
     #[serde(default)]
     path: PathBuf,
@@ -83,6 +102,7 @@ pub struct FsVolume {
 }
 
 pub struct Config {
+    pub metrics: Arc<MetricCatalog>,
     pub databases: BTreeMap<String, DatabaseConfig>,
     pub models: BTreeMap<String, ModelConfig>,
     pub volumes: BTreeMap<String, FsVolume>,
@@ -94,9 +114,22 @@ pub struct Config {
 
 impl ConfigFile {
     pub fn resolve(self, config_dir: &Path) -> Result<Config> {
+        for (name, value) in &self.other {
+            let entries = value
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_else(|| std::slice::from_ref(value));
+            ensure!(
+                !entries.iter().any(|entry| entry.get("metrics").is_some()),
+                "unknown section {name}.metrics"
+            );
+        }
+        let mut metrics = MetricCatalog::new(self.system.metrics, self.metrics)?;
         let module_dir = config_dir.join(self.runtime.module_dir);
         let mut modules = BTreeMap::new();
-        for mut module in self.module {
+        for declaration in self.module {
+            let mut module = declaration.module;
+            metrics.bind(Entity::Module, &module.name, declaration.metrics)?;
             ensure!(
                 !module.entrypoint.as_os_str().is_empty(),
                 "module '{}' has an empty entrypoint",
@@ -114,6 +147,7 @@ impl ConfigFile {
         let mut groups = BTreeMap::new();
         for group in self.instance {
             let id = group.id;
+            metrics.bind(Entity::Instance, &id, group.metrics)?;
             ensure!(!groups.contains_key(&id), "duplicate instance group '{id}'");
             let Some(module) = modules.get(&group.module) else {
                 bail!(
@@ -154,6 +188,7 @@ impl ConfigFile {
         let mut channels = BTreeMap::new();
         for channel in self.channel {
             let id = channel.id;
+            metrics.bind(Entity::Channel, &id, channel.metrics)?;
             let buffer = match channel.policy {
                 Policy::Block => Buffer::Block(channel.capacity),
                 Policy::Drop => Buffer::DropOldest(channel.capacity.try_into().map_err(|_| {
@@ -165,6 +200,7 @@ impl ConfigFile {
         }
         let mut volumes = BTreeMap::new();
         for volume in self.volume {
+            metrics.bind(Entity::Volume, &volume.id, volume.metrics)?;
             ensure!(
                 volume.backend.as_deref().unwrap_or("fs") == "fs",
                 "volume '{}': only the fs backend is supported",
@@ -188,8 +224,9 @@ impl ConfigFile {
             );
         }
         Ok(Config {
-            databases: database::resolve(self.database, config_dir)?,
-            models: model::resolve(self.model, config_dir)?,
+            databases: database::resolve(self.database, config_dir, &mut metrics)?,
+            models: model::resolve(self.model, config_dir, &mut metrics)?,
+            metrics: Arc::new(metrics),
             volumes,
             module_dir,
             modules,

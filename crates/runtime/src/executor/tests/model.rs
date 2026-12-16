@@ -39,9 +39,11 @@ fn instance(code: &str) -> Result<(Executor, Arc<Mutex<inference::Model>>, watch
             id: group.new_instance().id,
             channels: Default::default(),
         },
-        Default::default(),
-        registry,
-        Default::default(),
+        bindings::Resources {
+            models: registry,
+            metrics: config.metrics.clone(),
+            ..Default::default()
+        },
     )
     .map_err(|e| e.into_erased(&mut executor.ctx))?;
     Ok((executor, session, stop))
@@ -86,7 +88,7 @@ async fn model_errors_and_named_outputs() -> Result<()> {
         }
     "#,
     )?;
-    task.run().await
+    task.run().await.map(|_| ())
 }
 
 #[tokio::test]
@@ -106,7 +108,9 @@ async fn concurrent_calls_wait_without_blocking_a_peer() -> Result<()> {
     assert!(futures_util::poll!(&mut calls).is_pending());
     script("await Promise.resolve(1)").run().await?;
     drop(guard);
-    tokio::time::timeout(Duration::from_secs(5), calls).await?
+    tokio::time::timeout(Duration::from_secs(5), calls)
+        .await?
+        .map(|_| ())
 }
 
 #[test]

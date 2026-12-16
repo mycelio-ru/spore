@@ -5,8 +5,14 @@ services:
     image: bluenviron/mediamtx:1
     environment:
       MTX_RTSPTRANSPORTS: tcp
+      MTX_PATHS_ANNOTATED_RECORD: "${SPORE_RECORD_ANNOTATED:-no}"
+      MTX_PATHS_ANNOTATED_RECORDPATH: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f_%z
+      MTX_PATHS_ANNOTATED_RECORDSEGMENTDURATION: 10s
+      MTX_PATHS_ANNOTATED_RECORDDELETEAFTER: 24h
+    volumes:
+    - "${SPORE_RECORDINGS_DIR:-./data/recordings}:/recordings"
     ports:
-    - "8554:8554"
+    - "${SPORE_RTSP_PUBLISH:-8554}:8554"
 
   camera:
     image: bluenviron/mediamtx:1-ffmpeg
@@ -30,9 +36,9 @@ services:
     - surrealdb-data:/data
     environment:
       SURREAL_USER: root
-      SURREAL_PASS: password
+      SURREAL_PASS: "${SURREAL_PASS:-password}"
     ports:
-    - "8000:8000"
+    - "${SPORE_DB_PUBLISH:-8000}:8000"
     healthcheck:
       test: ["CMD", "/surreal", "is-ready", "--endpoint", "http://127.0.0.1:8000"]
       interval: 2s

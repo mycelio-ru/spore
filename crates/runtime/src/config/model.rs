@@ -1,3 +1,4 @@
+use crate::metrics::{Binding, MetricCatalog};
 use anyhow::{Result, bail, ensure};
 pub use inference::ModelProvider;
 use serde::Deserialize;
@@ -19,6 +20,8 @@ pub struct ModelConfig {
 
 #[derive(Deserialize)]
 pub(super) struct ModelDeclaration {
+    #[serde(default)]
+    metrics: Vec<Binding>,
     id: String,
     engine: ModelEngine,
     path: String,
@@ -29,6 +32,7 @@ pub(super) struct ModelDeclaration {
 pub(super) fn resolve(
     declarations: Vec<ModelDeclaration>,
     config_dir: &Path,
+    metrics: &mut MetricCatalog,
 ) -> Result<BTreeMap<String, ModelConfig>> {
     let mut models = BTreeMap::new();
     for model in declarations {
@@ -58,6 +62,7 @@ pub(super) fn resolve(
             }
             provider => bail!("model '{id}': unknown provider '{provider}'"),
         };
+        metrics.bind_model(&id, provider, model.metrics)?;
         models.insert(
             id,
             ModelConfig {

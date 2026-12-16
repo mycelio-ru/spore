@@ -1,0 +1,397 @@
+use anyhow::{Context, Result};
+use axum::{
+    Router,
+    extract::State,
+    http::{HeaderMap, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use runtime::metrics::MetricCatalog;
+use runtime::metrics::wire::Format;
+use std::sync::Arc;
+use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
+use tracing::info;
+
+pub(super) struct Exporter {
+    shutdown: oneshot::Sender<()>,
+    task: JoinHandle<std::io::Result<()>>,
+}
+
+impl Exporter {
+    pub async fn start(metrics: Arc<MetricCatalog>) -> Result<Option<Self>> {
+        if !metrics.http.enabled {
+            return Ok(None);
+        }
+        let address = metrics.http.listen;
+        let listener = TcpListener::bind(address)
+            .await
+            .with_context(|| format!("bind system.metrics.listen {address}"))?;
+        info!(address = %listener.local_addr()?, path = %metrics.http.path, "Serving Prometheus metrics");
+        let timeout = metrics.http.timeout();
+        let app = Router::new().fallback_service(get(scrape).with_state(metrics));
+        let (shutdown, stopped) = oneshot::channel();
+        let listener = listener.into_std()?;
+        // A synchronous Boa callback can occupy the entire application executor.
+        let http_runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let task = tokio::task::spawn_blocking(move || {
+            http_runtime.block_on(async move {
+                let listener = TcpListener::from_std(listener)?;
+                let (drain, draining) = oneshot::channel::<()>();
+                let server = axum::serve(listener, app)
+                    .with_graceful_shutdown(async {
+                        let _ = draining.await;
+                    })
+                    .into_future();
+                tokio::pin!(server);
+                tokio::select! {
+                    result = &mut server => return result,
+                    _ = stopped => {}
+                }
+                let _ = drain.send(());
+                tokio::time::timeout(timeout, server)
+                    .await
+                    .unwrap_or(Ok(()))
+            })
+        });
+        Ok(Some(Self { shutdown, task }))
+    }
+
+    pub async fn stop(self) -> Result<()> {
+        let _ = self.shutdown.send(());
+        self.task.await??;
+        Ok(())
+    }
+}
+
+fn negotiate(headers: &HeaderMap) -> Option<Format> {
+    if !headers.contains_key(header::ACCEPT) {
+        return Some(Format::Text);
+    }
+    let mut best = None;
+    for (media, format) in [
+        ("text/plain", Format::Text),
+        ("application/vnd.google.protobuf", Format::Protobuf),
+    ] {
+        if format == Format::Protobuf && !cfg!(feature = "metrics-protobuf") {
+            continue;
+        }
+        let mut preference = None;
+        for value in headers.get_all(header::ACCEPT) {
+            for entry in value.to_str().unwrap_or("").split(',') {
+                let mut fields = entry.split(';').map(str::trim);
+                let pattern = fields.next().unwrap_or("");
+                let specificity = if media.eq_ignore_ascii_case(pattern) {
+                    2
+                } else if pattern == "*/*" {
+                    0
+                } else if pattern.strip_suffix("/*").is_some_and(|p| {
+                    media
+                        .split('/')
+                        .next()
+                        .is_some_and(|t| t.eq_ignore_ascii_case(p))
+                }) {
+                    1
+                } else {
+                    continue;
+                };
+                let mut quality = 1.0_f32;
+                let compatible = fields.all(|field| {
+                    let Some((key, value)) = field.split_once('=') else {
+                        return false;
+                    };
+                    let value = value.trim().trim_matches('"');
+                    match key.trim().to_ascii_lowercase().as_str() {
+                        "q" => {
+                            quality = value.parse().unwrap_or(-1.0);
+                            (0.0..=1.0).contains(&quality)
+                        }
+                        "proto" => {
+                            format == Format::Protobuf
+                                && value == "io.prometheus.client.MetricFamily"
+                        }
+                        "encoding" => {
+                            format == Format::Protobuf && value.eq_ignore_ascii_case("delimited")
+                        }
+                        "version" => format == Format::Text && value == "0.0.4",
+                        "charset" => format == Format::Text && value.eq_ignore_ascii_case("utf-8"),
+                        _ => false,
+                    }
+                });
+                if compatible && preference.is_none_or(|old| (specificity, quality) > old) {
+                    preference = Some((specificity, quality));
+                }
+            }
+        }
+        if let Some((specificity, quality)) = preference {
+            if quality > 0.0 && best.is_none_or(|(q, s, _)| (quality, specificity) > (q, s)) {
+                best = Some((quality, specificity, format));
+            }
+        }
+    }
+    best.map(|(_, _, f)| f)
+}
+
+async fn scrape(
+    State(metrics): State<Arc<MetricCatalog>>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if uri.path() != metrics.http.path {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mut selected = None;
+    for (key, value) in url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()) {
+        if key == "registry" {
+            if selected.is_some() || value.is_empty() {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            selected = Some(value);
+        }
+    }
+    let Some(registry) = metrics.exported(selected.as_deref().unwrap_or("system")) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(format) = negotiate(&headers) else {
+        return StatusCode::NOT_ACCEPTABLE.into_response();
+    };
+    match format.encode(registry.scrape(metrics.http.timeout()).await) {
+        Ok(body) => (
+            [
+                (header::CONTENT_TYPE, format.content_type()),
+                (header::VARY, "Accept"),
+            ],
+            body,
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(%error, "Encoding Prometheus metrics");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prometheus::{IntCounter, IntCounterVec, Opts};
+    use runtime::config::ConfigFile;
+    use std::{net::SocketAddr, path::Path};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn catalog(source: &str) -> Arc<MetricCatalog> {
+        toml::from_str::<ConfigFile>(source)
+            .unwrap()
+            .resolve(Path::new("."))
+            .unwrap()
+            .metrics
+    }
+
+    async fn request(addr: SocketAddr, path: &str) -> String {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(
+                format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        response
+    }
+
+    #[tokio::test]
+    async fn serves_isolated_registries_and_releases_the_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let metrics = catalog(&format!(
+            r#"
+[system.metrics]
+enabled=true
+listen="{addr}"
+path="/custom"
+[[metrics]]
+id="va"
+const_labels={{board="orin"}}
+[[metrics]]
+id="second registry"
+prefix="second"
+[[metrics]]
+id="private"
+export=false
+"#
+        ));
+        assert!(Exporter::start(metrics.clone()).await.is_err());
+        assert!(
+            Exporter::start(catalog(&format!("[system.metrics]\nlisten='{addr}'")))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        for (i, id) in ["system", "va", "second registry"].into_iter().enumerate() {
+            let count = IntCounter::new("probe_total", "Probe").unwrap();
+            count.inc_by(1 + i as u64);
+            metrics.get(id).unwrap().register(Box::new(count)).unwrap();
+        }
+        let conflict = IntCounterVec::new(Opts::new("other_total", "Probe"), &["board"]).unwrap();
+        assert!(
+            metrics
+                .get("va")
+                .unwrap()
+                .register(Box::new(conflict))
+                .is_err()
+        );
+
+        drop(listener);
+        let exporter = Exporter::start(metrics).await.unwrap().unwrap();
+        for (path, sample) in [
+            ("/custom", "probe_total 1"),
+            ("/custom?registry=va", "probe_total{board=\"orin\"} 2"),
+            ("/custom?registry=second%20registry", "second_probe_total 3"),
+        ] {
+            let body = request(addr, path).await;
+            assert!(body.starts_with("HTTP/1.1 200"), "{body}");
+            assert!(body.contains("text/plain; version=0.0.4"));
+            assert!(body.lines().any(|line| line == sample));
+            assert_eq!(
+                body.lines()
+                    .filter(|l| !l.starts_with('#') && l.contains("probe_total"))
+                    .count(),
+                1
+            );
+        }
+        for (path, status) in [
+            ("/metrics", 404),
+            ("/custom?registry=private", 404),
+            ("/custom?registry=missing", 404),
+            ("/custom?registry=", 400),
+            ("/custom?registry=va&registry=va", 400),
+        ] {
+            assert!(
+                request(addr, path)
+                    .await
+                    .starts_with(&format!("HTTP/1.1 {status}"))
+            );
+        }
+        exporter.stop().await.unwrap();
+        assert!(TcpListener::bind(addr).await.is_ok());
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_scrapes_keep_ready_series_and_isolate_errors() {
+        let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = reservation.local_addr().unwrap();
+        let source = format!(
+            r#"
+[system.metrics]
+enabled=true
+listen="{addr}"
+collect_timeout_ms=250
+[[channel]]
+id="hold"
+capacity=0
+[[module]]
+name="probe"
+entrypoint="collectors.js"
+[[instance]]
+id="probe"
+module="probe"
+"#
+        );
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let config = toml::from_str::<ConfigFile>(&source)
+            .unwrap()
+            .resolve(&dir)
+            .unwrap();
+        let metrics = config.metrics.clone();
+        drop(reservation);
+        let exporter = Exporter::start(metrics.clone()).await.unwrap().unwrap();
+        let (stop, signal) = tokio::sync::watch::channel(false);
+        let client = tokio::spawn(async move {
+            while !metrics
+                .get("system")
+                .unwrap()
+                .gather()
+                .iter()
+                .any(|f| f.name() == "probe_ready")
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            let (a, b) = tokio::join!(request(addr, "/metrics"), request(addr, "/metrics"));
+            for response in [&a, &b] {
+                assert!(
+                    response.starts_with("HTTP/1.1 200")
+                        && response.contains("healthy 7\n")
+                        && response.contains("native_total 1\n"),
+                    "{response}"
+                );
+            }
+            assert_eq!(
+                a.contains("spore_scrape_collector_errors 1\n"),
+                !a.contains("flaky 2\n")
+            );
+            assert_ne!(
+                a.contains("spore_scrape_collector_errors 1\n"),
+                b.contains("spore_scrape_collector_errors 1\n")
+            );
+            let partial = tokio::time::timeout(
+                std::time::Duration::from_millis(900),
+                request(addr, "/metrics"),
+            )
+            .await
+            .expect("HTTP was blocked by Boa");
+            assert!(
+                partial.contains("healthy 7\n")
+                    && partial.contains("spore_scrape_collector_errors 1\n")
+                    && !partial.contains("# TYPE flaky"),
+                "{partial}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
+            let recovered = request(addr, "/metrics").await;
+            assert!(
+                recovered.contains("spore_scrape_collector_errors 0\n")
+                    && recovered.contains("flaky 4\n"),
+                "{recovered}"
+            );
+            stop.send(true).unwrap();
+        });
+        tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            runtime::Runtime::new(config).run(signal),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        client.await.unwrap();
+        exporter.stop().await.unwrap();
+    }
+
+    #[test]
+    fn negotiates_only_compatible_media_types() {
+        for (accept, expected) in [
+            ("*/*", Some(Format::Text)),
+            ("text/plain;q=0, */*;q=0", None),
+            (
+                "application/vnd.google.protobuf; encoding=other, text/plain;q=.2",
+                Some(Format::Text),
+            ),
+            (
+                "application/vnd.google.protobuf; encoding=delimited, text/plain;q=.2",
+                Some(if cfg!(feature = "metrics-protobuf") {
+                    Format::Protobuf
+                } else {
+                    Format::Text
+                }),
+            ),
+            (
+                "text/plain, application/vnd.google.protobuf;q=0.1",
+                Some(Format::Text),
+            ),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ACCEPT, accept.parse().unwrap());
+            assert!(negotiate(&headers) == expected, "{accept}");
+        }
+    }
+}

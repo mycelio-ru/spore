@@ -5,11 +5,19 @@ edition = { workspace = true }
 publish = false
 
 [features]
+metrics-push = ["metrics-protobuf", "runtime/metrics-push"]
+default = ["metrics-protobuf"]
+metrics-protobuf = ["runtime/metrics-protobuf"]
+coarse-timer = ["runtime/coarse-timer"]
+process = ["runtime/process"]
 cuda = ["runtime/cuda"]
 
 [dependencies]
+axum.workspace = true
+prometheus.workspace = true
+url.workspace = true
 tokio.workspace = true
-runtime = { path = "../runtime" }
+runtime = { path = "../runtime", default-features = false }
 serde = { workspace = true }
 toml = { workspace = true}
 thiserror = { workspace = true }

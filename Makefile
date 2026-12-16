@@ -1,5 +1,6 @@
 BIN       := spore
 DIST      := dist
+FEATURES  ?=
 
 .PHONY: clean build
 
@@ -8,4 +9,4 @@ clean:
 	rm -rf $(DIST)
 
 build:
-	cargo build --release -p $(BIN)
+	cargo build --release -p $(BIN) $(if $(FEATURES),--features "$(FEATURES)")

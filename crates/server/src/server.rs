@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::{config::Config, metrics::Exporter};
 use anyhow::Result;
 use runtime::Runtime;
 use tokio::sync::watch;
@@ -23,14 +23,20 @@ impl Server {
             .init();
 
         info!("Starting server..");
+        let metrics = self.config.runtime.metrics.clone();
+        let runtime = Runtime::new(self.config.runtime);
+        let exporter = Exporter::start(metrics).await?;
         let (stop, signal) = watch::channel(false);
         let listener = tokio::spawn(async move {
             tokio::signal::ctrl_c().await?;
             stop.send_replace(true);
             Ok::<_, std::io::Error>(())
         });
-        let result = Runtime::new(self.config.runtime).run(signal).await;
+        let result = runtime.run(signal).await;
         listener.abort();
+        if let Some(exporter) = exporter {
+            exporter.stop().await?;
+        }
         if let Ok(signal_result) = listener.await {
             signal_result?;
         }

@@ -1,5 +1,8 @@
 use super::tensor;
-use crate::models::ModelRegistry;
+use crate::{
+    metrics::{MetricCatalog, entities::ModelMetrics},
+    models::ModelRegistry,
+};
 use boa_engine::{
     Context, JsArgs, JsData, JsNativeError, JsObject, JsResult, JsValue, NativeFunction,
     class::{Class, ClassBuilder},
@@ -15,6 +18,8 @@ pub(super) struct Model {
     id: String,
     #[unsafe_ignore_trace] // The ONNX session contains only native data.
     session: Arc<Mutex<inference::Model>>,
+    #[unsafe_ignore_trace]
+    metrics: Option<Arc<ModelMetrics>>,
 }
 
 fn get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -30,23 +35,47 @@ fn get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .get(&id)
         .cloned()
         .ok_or_else(|| JsNativeError::reference().with_message(format!("unknown model '{id}'")))?;
-    Ok(Model::from_data(Model { id, session }, ctx)?.into())
+    let metrics = ctx
+        .get_data::<Arc<MetricCatalog>>()
+        .and_then(|c| c.models.get(&id))
+        .cloned();
+    Ok(Model::from_data(
+        Model {
+            id,
+            session,
+            metrics,
+        },
+        ctx,
+    )?
+    .into())
 }
 
 async fn run(this: &JsValue, args: &[JsValue], ctx: &RefCell<&mut Context>) -> JsResult<JsValue> {
-    let (id, session) = this
+    let (id, session, metrics) = this
         .as_object()
         .and_then(|object| {
-            object
-                .downcast_ref::<Model>()
-                .map(|model| (model.id.clone(), model.session.clone()))
+            object.downcast_ref::<Model>().map(|model| {
+                (
+                    model.id.clone(),
+                    model.session.clone(),
+                    model.metrics.clone(),
+                )
+            })
         })
         .ok_or_else(|| JsNativeError::typ().with_message("expected Model"))?;
     let input = tensor::native(args.get_or_undefined(0))?;
+    let queue = metrics.as_ref().and_then(|m| m.queue.as_ref());
+    let start = queue.map(|_| std::time::Instant::now());
     let mut session = session.lock_owned().await;
+    if let (Some(queue), Some(start)) = (queue, start) {
+        queue.observe(start.elapsed().as_secs_f64());
+    }
     // Dropping the job cancels queued work. A running worker owns its input and session guard.
     let mut worker = JoinSet::new();
-    worker.spawn_blocking(move || session.run(&input));
+    worker.spawn_blocking(move || match metrics {
+        Some(metrics) => metrics.run(|| session.run(&input)),
+        None => session.run(&input),
+    });
     let outputs = worker
         .join_next()
         .await

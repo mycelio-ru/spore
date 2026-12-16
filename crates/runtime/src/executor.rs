@@ -5,7 +5,7 @@ mod loader;
 #[cfg(test)]
 mod tests;
 
-use crate::{bindings, instance::InstanceGroup, models::ModelRegistry};
+use crate::{bindings, instance::InstanceGroup, scheduler::ExitReason};
 use anyhow::{Context as _, Result, anyhow};
 use boa_engine::{Context, Module, Source};
 use jobs::Jobs;
@@ -25,9 +25,7 @@ impl Executor {
         group: &InstanceGroup,
         stop: watch::Receiver<bool>,
         access: bindings::ChannelAccess,
-        volumes: bindings::Volumes,
-        models: ModelRegistry,
-        databases: crate::databases::Databases,
+        resources: bindings::Resources,
     ) -> Result<Self> {
         let root = root
             .join(".")
@@ -46,28 +44,35 @@ impl Executor {
             .job_executor(jobs.clone())
             .build()
             .map_err(|e| anyhow!("{e}"))?;
-        bindings::register(
-            &mut ctx,
-            &group.vars,
-            stop,
-            access,
-            volumes,
-            models,
-            databases,
-        )
-        .map_err(|e| e.into_erased(&mut ctx))?;
-        let path = group
-            .module
-            .entrypoint
-            .canonicalize()
-            .context("resolve entrypoint")?;
-        let module = Module::parse(Source::from_filepath(&path)?, None, &mut ctx)
+        let catalog = resources.metrics.clone();
+        bindings::register(&mut ctx, &group.vars, stop, access, resources)
             .map_err(|e| e.into_erased(&mut ctx))?;
+        let metrics = catalog.modules.get(&group.module.name);
+        let timer = metrics
+            .and_then(|m| m.timing.as_ref())
+            .map(|h| h.start_timer());
+        let parsed = (|| -> Result<_> {
+            let path = group
+                .module
+                .entrypoint
+                .canonicalize()
+                .context("resolve entrypoint")?;
+            let module = Module::parse(Source::from_filepath(&path)?, None, &mut ctx)
+                .map_err(|e| e.into_erased(&mut ctx))?;
+            Ok((path, module))
+        })();
+        drop(timer);
+        if let Some(counter) = metrics.and_then(|m| m.parse.as_ref()) {
+            counter
+                .with_label_values(&[if parsed.is_ok() { "ok" } else { "error" }])
+                .inc();
+        }
+        let (path, module) = parsed?;
         files.insert(path, module.clone());
         Ok(Self { ctx, jobs, module })
     }
 
-    pub async fn run(mut self) -> Result<()> {
+    pub async fn run(mut self) -> Result<ExitReason> {
         let promise = self.module.load_link_evaluate(&mut self.ctx);
         let mut stop = self.ctx.get_data::<watch::Receiver<bool>>().cloned();
         let stopping = async {
@@ -83,6 +88,11 @@ impl Executor {
             () = stopping => None,
             result = self.jobs.finish(promise, &mut self.ctx) => Some(result),
         };
+        self.ctx.remove_data::<bindings::ChannelAccess>();
+        self.ctx.remove_data::<bindings::collector::Owner>();
+        if let Some(pending) = self.ctx.remove_data::<bindings::PendingMetrics>() {
+            pending.finish(!matches!(outcome, Some(Err(_))));
+        }
         bindings::database::finish(&mut self.ctx).await;
         let abort = !matches!(outcome, Some(Ok(())));
         let sessions = self
@@ -92,10 +102,15 @@ impl Executor {
             Some(sessions) => sessions.into_inner().finish(abort).await,
             None => Ok(()),
         };
+        let reason = if outcome.is_some() {
+            ExitReason::Completed
+        } else {
+            ExitReason::Stopped
+        };
         if let Some(result) = outcome {
             result.map_err(|e| e.into_erased(&mut self.ctx))?;
         }
         cleanup?;
-        Ok(())
+        Ok(reason)
     }
 }

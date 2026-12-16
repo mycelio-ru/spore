@@ -96,6 +96,8 @@ impl Class for Cursor {
                 let state = state(this)?;
                 let mut stop = state.stop.subscribe();
                 let mut items = state.items.lock().await;
+                let metrics = state.session.borrow().as_ref().map(|s| s.metrics.clone());
+                let request = metrics.as_ref().map(|m| m.start("next"));
                 let item = match &mut *items {
                     Some(items) => tokio::select! {
                         biased;
@@ -108,7 +110,12 @@ impl Class for Cursor {
                     items.take();
                     state.session.borrow_mut().take();
                 }
-                iter_result(item.transpose().map_err(error)?, &mut ctx.borrow_mut())
+                let result = item.transpose();
+                let result = match request {
+                    Some(request) => request.finish(result),
+                    None => result,
+                };
+                iter_result(result.map_err(error)?, &mut ctx.borrow_mut())
             }),
         );
         for name in ["return", "close", "kill"] {
@@ -137,7 +144,10 @@ fn event(n: database::surrealdb::Result<Notification<Value>>) -> anyhow::Result<
     Ok(item.into_value())
 }
 
-fn row(item: database::surrealdb::Result<StreamItem>) -> anyhow::Result<Value> {
+fn row(
+    metrics: &DatabaseMetrics,
+    item: database::surrealdb::Result<StreamItem>,
+) -> anyhow::Result<Value> {
     let mut result = Object::new();
     match item? {
         StreamItem::Row { statement, value } => {
@@ -152,6 +162,7 @@ fn row(item: database::surrealdb::Result<StreamItem>) -> anyhow::Result<Value> {
         } => {
             result.insert("statement", statement as i64);
             result.insert("type", "end");
+            metrics.statement(stats.execution_time);
             result.insert("error", outcome.err().map(|e| e.to_string()));
             result.insert(
                 "executionTimeMs",
@@ -173,10 +184,14 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
                 Ok(JsPromise::from_async_fn(
                     async move |ctx| {
                         let lease = scope.lease().await?;
-                        let stream = scope
-                            .db
-                            .request(lease.client().select::<Value>(resource).live())
-                            .await
+                        let request = scope.metrics.start("live");
+                        let stream = request
+                            .finish(
+                                scope
+                                    .db
+                                    .request(lease.client().select::<Value>(resource).live())
+                                    .await,
+                            )
                             .map_err(error)?;
                         drop(lease);
                         cursor(
@@ -221,21 +236,33 @@ pub(super) fn queries(c: &mut ClassBuilder<'_>, session: bool) {
                             let lease = scope.lease().await?;
                             let query = lease.query(&sql, params);
                             let stream = if live {
-                                let mut result = scope
-                                    .db
-                                    .request(query)
-                                    .await
-                                    .map_err(error)?
-                                    .check()
+                                let request = scope.metrics.start(name);
+                                let reply = match scope.db.request(query).await {
+                                    Ok(reply) => reply,
+                                    Err(e) => return Err(error(request.failed(e)).into()),
+                                };
+                                let mut result = match reply.check() {
+                                    Ok(result) => result,
+                                    Err(e) => {
+                                        request.end("statement_error");
+                                        return Err(error(e).into());
+                                    }
+                                };
+                                let stream = request
+                                    .finish(match index {
+                                        Some(i) => result.stream::<Value>(i),
+                                        None => result.stream::<Value>(()),
+                                    })
                                     .map_err(error)?;
-                                let stream = match index {
-                                    Some(i) => result.stream::<Value>(i),
-                                    None => result.stream::<Value>(()),
-                                }
-                                .map_err(error)?;
                                 stream.map(event).boxed_local()
                             } else {
-                                query.stream_items().map_err(error)?.map(row).boxed_local()
+                                let request = scope.metrics.start(name);
+                                let metrics = scope.metrics.clone();
+                                request
+                                    .finish(query.stream_items())
+                                    .map_err(error)?
+                                    .map(move |item| row(&metrics, item))
+                                    .boxed_local()
                             };
                             drop(lease);
                             cursor(stream, scope, &mut ctx.borrow_mut())

@@ -107,6 +107,7 @@ impl Connection {
             .spawn(move || {
                 let mut output = BufReader::new(stdout);
                 while let Some(frame) = read_frame(&mut output)? {
+                    let frame = Arc::new(frame.with_capture_time(Instant::now()));
                     if send.send(frame).is_err() {
                         break;
                     }

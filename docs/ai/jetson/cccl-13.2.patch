@@ -1,0 +1,19 @@
+--- a/cub/device/device_transform.cuh
++++ b/cub/device/device_transform.cuh
+@@ -43,3 +43,5 @@
++_CCCL_BEGIN_NAMESPACE_CUDA
+ template <typename T>
+-struct ::cuda::proclaims_copyable_arguments<CUB_NS_QUALIFIER::detail::__return_constant<T>> : ::cuda::std::true_type
++struct proclaims_copyable_arguments<CUB_NS_QUALIFIER::detail::__return_constant<T>> : ::cuda::std::true_type
+ {};
++_CCCL_END_NAMESPACE_CUDA
+--- a/cub/device/dispatch/tuning/tuning_transform.cuh
++++ b/cub/device/dispatch/tuning/tuning_transform.cuh
+@@ -51,4 +51,6 @@
++_CCCL_BEGIN_NAMESPACE_CUDA
+ template <>
+-struct ::cuda::proclaims_copyable_arguments<CUB_NS_QUALIFIER::detail::transform::always_true_predicate>
++struct proclaims_copyable_arguments<CUB_NS_QUALIFIER::detail::transform::always_true_predicate>
+     : ::cuda::std::true_type
+ {};
++_CCCL_END_NAMESPACE_CUDA

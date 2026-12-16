@@ -6,7 +6,10 @@ mod session;
 mod streams;
 mod transaction;
 mod value;
-use crate::databases::Databases;
+use crate::{
+    databases::Databases,
+    metrics::{MetricCatalog, entities::DatabaseMetrics},
+};
 use boa_engine::{
     Context, JsArgs, JsData, JsError, JsNativeError, JsObject, JsResult, JsValue, NativeFunction,
     class::{Class, ClassBuilder},
@@ -59,6 +62,7 @@ type SharedTransaction = Rc<Mutex<TransactionState>>;
 
 #[derive(Clone)]
 struct Scope {
+    metrics: Arc<DatabaseMetrics>,
     db: Arc<Database>,
     transaction: Option<SharedTransaction>,
     transactional: bool,
@@ -97,9 +101,32 @@ impl Lease<'_> {
     }
 }
 
+// A single validated SDK call on behalf of a named JS operation.
+struct MeasuredClient<'a> {
+    scope: &'a Scope,
+    operation: &'static str,
+}
+
+impl MeasuredClient<'_> {
+    async fn request<T>(
+        &self,
+        call: impl std::future::IntoFuture<Output = database::surrealdb::Result<T>>,
+    ) -> anyhow::Result<T> {
+        let request = self.scope.metrics.start(self.operation);
+        request.finish(self.scope.db.request(call).await)
+    }
+}
+
 impl Scope {
-    fn new(db: Arc<Database>) -> Self {
+    fn measured(&self, operation: &'static str) -> MeasuredClient<'_> {
+        MeasuredClient {
+            scope: self,
+            operation,
+        }
+    }
+    fn new(db: Arc<Database>, metrics: Arc<DatabaseMetrics>) -> Self {
         Self {
+            metrics,
             db,
             transaction: None,
             transactional: false,
@@ -124,11 +151,16 @@ impl Scope {
         })
     }
 
-    async fn query(&self, sql: &str, params: Object) -> JsResult<Vec<Value>> {
+    async fn query(
+        &self,
+        operation: &'static str,
+        sql: &str,
+        params: Object,
+    ) -> JsResult<Vec<Value>> {
         let lease = self.lease().await?;
-        self.db
-            .execute(lease.query(sql, params))
-            .await
+        let request = self.metrics.start(operation);
+        request
+            .finish(self.db.execute(lease.query(sql, params)).await)
             .map_err(|e| error(e).into())
     }
 }
@@ -139,8 +171,8 @@ struct Client {
     owns_connection: bool,
 }
 impl Client {
-    fn new(db: Arc<Database>) -> Self {
-        Self::from_scope(Scope::new(db))
+    fn new(db: Arc<Database>, metrics: Arc<DatabaseMetrics>) -> Self {
+        Self::from_scope(Scope::new(db, metrics))
     }
     fn from_scope(scope: Scope) -> Self {
         Self {
@@ -178,7 +210,12 @@ fn get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .ok_or_else(|| {
             JsNativeError::reference().with_message(format!("unknown database '{id}'"))
         })?;
-    Ok(Client::from_data(Client::new(db), ctx)?.into())
+    let metrics = ctx
+        .get_data::<Arc<MetricCatalog>>()
+        .and_then(|c| c.databases.get(&id))
+        .cloned()
+        .unwrap_or_default();
+    Ok(Client::from_data(Client::new(db, metrics), ctx)?.into())
 }
 
 fn query(this: &JsValue, args: &[JsValue], typed: bool, ctx: &mut Context) -> JsResult<JsValue> {
@@ -188,7 +225,9 @@ fn query(this: &JsValue, args: &[JsValue], typed: bool, ctx: &mut Context) -> Js
         let params = value::options(args.get_or_undefined(1), ctx)?;
         Ok(JsPromise::from_async_fn(
             async move |ctx| {
-                let rows = scope.query(&sql, params).await?;
+                let rows = scope
+                    .query(if typed { "queryTyped" } else { "query" }, &sql, params)
+                    .await?;
                 value::output(
                     Value::Array(Array::from(rows)),
                     typed || scope.typed_results,

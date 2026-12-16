@@ -6,4 +6,5 @@ publish = false
 
 [dependencies]
 image = { path = "../image" }
+prometheus.workspace = true
 tokio.workspace = true

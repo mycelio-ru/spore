@@ -118,7 +118,7 @@ fn rows(response: Value, one: bool, typed: bool, ctx: &mut Context) -> JsResult<
 fn run(scope: Scope, sql: &'static str, params: Object, ctx: &mut Context) -> JsPromise {
     JsPromise::from_async_fn(
         async move |ctx| {
-            let mut items = scope.query(sql, params).await?;
+            let mut items = scope.query("relate", sql, params).await?;
             let result = items
                 .pop()
                 .ok_or_else(|| error("missing statement result"))?;
@@ -165,7 +165,13 @@ fn write(
                         }
                     };
                 }
-                let db = &scope.db;
+                let operation = match op {
+                    Operation::Create => "create",
+                    Operation::Insert => "insert",
+                    Operation::Update => "update",
+                    Operation::Upsert => "upsert",
+                };
+                let db = scope.measured(operation);
                 let response = match (op, modifier) {
                     (Operation::Create, "execute") => db.request(call!(create)).await,
                     (Operation::Insert, "execute") => db.request(call!(insert)).await,
@@ -239,6 +245,7 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
                     Ok(JsPromise::from_async_fn(
                         async move |ctx| {
                             let lease = scope.lease().await?;
+                            let request = scope.metrics.start(name);
                             let result = if delete {
                                 let query = match lease.transaction() {
                                     Some(tx) => tx.delete::<Value>(target),
@@ -251,8 +258,8 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
                                     None => lease.client().select::<Value>(target),
                                 };
                                 scope.db.request(query).await
-                            }
-                            .map_err(error)?;
+                            };
+                            let result = request.finish(result).map_err(error)?;
                             rows(result, one, scope.typed_results, &mut ctx.borrow_mut())
                         },
                         c,

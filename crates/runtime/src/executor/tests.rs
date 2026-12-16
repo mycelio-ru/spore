@@ -173,8 +173,6 @@ async fn named_fields_survive_three_instances_without_copying() -> anyhow::Resul
                 channels: channels.clone(),
             },
             Default::default(),
-            Default::default(),
-            Default::default(),
         )
         .map_err(|e| e.into_erased(&mut executor.ctx))?;
         tokio::time::timeout(Duration::from_secs(5), executor.run()).await??;
@@ -236,15 +234,23 @@ fn executors_share_sessions_by_model_id() -> Result<()> {
                 id: group.new_instance().id,
                 channels: Default::default(),
             },
-            Default::default(),
-            registry.clone(),
-            Default::default(),
+            bindings::Resources {
+                models: registry.clone(),
+                metrics: config.metrics.clone(),
+                ..Default::default()
+            },
         )
     };
     let first = new_instance()?;
     let second = new_instance()?;
-    let first_models = first.ctx.get_data::<ModelRegistry>().unwrap();
-    let second_models = second.ctx.get_data::<ModelRegistry>().unwrap();
+    let first_models = first
+        .ctx
+        .get_data::<crate::models::ModelRegistry>()
+        .unwrap();
+    let second_models = second
+        .ctx
+        .get_data::<crate::models::ModelRegistry>()
+        .unwrap();
     assert!(Rc::ptr_eq(first_models, second_models));
     assert_eq!(registry.len(), 2);
     assert!(Arc::ptr_eq(

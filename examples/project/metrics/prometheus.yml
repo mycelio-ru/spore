@@ -1,0 +1,13 @@
+global:
+  scrape_interval: 1s
+  scrape_timeout: 1s
+
+scrape_configs:
+  - job_name: spore-system
+    static_configs:
+      - targets: ["127.0.0.1:9091"]
+  - job_name: spore-va
+    params:
+      registry: ["va"]
+    static_configs:
+      - targets: ["127.0.0.1:9091"]

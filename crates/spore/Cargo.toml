@@ -5,11 +5,15 @@ edition = { workspace = true }
 publish = false
 
 [features]
-default = ["cuda", "cli/cuda"]
+metrics-push = ["metrics-protobuf", "cli/metrics-push"]
+metrics-protobuf = ["cli/metrics-protobuf"]
+coarse-timer = ["cli/coarse-timer"]
+process = ["cli/process"]
+default = ["metrics-protobuf", "cuda", "cli/cuda"]
 cuda = ["cli/cuda"]
 
 [dependencies]
-cli = { path = "../cli" }
+cli = { path = "../cli", default-features = false }
 tokio = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
@@ -17,3 +21,6 @@ tracing-subscriber = { workspace = true }
 [dev-dependencies]
 tempfile = "3"
 toml = { workspace = true }
+axum.workspace = true
+prometheus.workspace = true
+protobuf.workspace = true

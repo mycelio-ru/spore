@@ -46,6 +46,8 @@ impl Jobs {
     pub async fn finish(&self, promise: JsPromise, ctx: &mut Context) -> JsResult<()> {
         let result = promise.into_js_future(ctx)?;
         tokio::pin!(result);
+        let mut requests =
+            ctx.remove_data::<tokio::sync::mpsc::Receiver<crate::metrics::callback::Request>>();
         let ctx = RefCell::new(ctx);
         let mut pending = FuturesUnordered::new();
         loop {
@@ -56,6 +58,9 @@ impl Jobs {
             tokio::select! {
                 result = &mut result => return result.map(|_| ()),
                 Some(job) = pending.next(), if !pending.is_empty() => { job?; },
+                Some(request) = async {match &mut requests {Some(rx)=>rx.recv().await,None=>std::future::pending().await}} => {
+                    crate::bindings::collector::respond(request, &mut ctx.borrow_mut());
+                }
                 () = self.wake.notified() => {}
             }
         }

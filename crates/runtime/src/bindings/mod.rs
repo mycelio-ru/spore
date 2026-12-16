@@ -13,6 +13,9 @@ mod console;
 mod image;
 mod instance;
 mod message;
+mod metric;
+pub(crate) use metric::collector;
+pub(crate) use metric::Pending as PendingMetrics;
 mod model;
 mod tensor;
 use crate::models::ModelRegistry;
@@ -20,15 +23,32 @@ use boa_engine::{Context, JsResult};
 pub(crate) use channel::{ChannelAccess, Registry};
 use tokio::sync::watch;
 
+#[derive(Clone)]
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct Resources {
+    pub volumes: Volumes,
+    pub models: ModelRegistry,
+    pub databases: crate::databases::Databases,
+    pub metrics: std::sync::Arc<crate::metrics::MetricCatalog>,
+}
+
 pub(crate) fn register(
     ctx: &mut Context,
     vars: &toml::Table,
     stop: watch::Receiver<bool>,
     access: ChannelAccess,
-    volumes: Volumes,
-    models: ModelRegistry,
-    databases: crate::databases::Databases,
+    resources: Resources,
 ) -> JsResult<()> {
+    let Resources {
+        volumes,
+        models,
+        databases,
+        metrics,
+    } = resources;
+    ctx.insert_data(metrics);
+    collector::install(ctx);
+    ctx.insert_data(PendingMetrics::default());
+    ctx.register_global_class::<metric::Metric>()?;
     ctx.insert_data(models);
     database::register(ctx, databases)?;
     ctx.insert_data(std::cell::RefCell::new(Sessions::default()));

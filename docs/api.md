@@ -4,6 +4,7 @@
 
 | Глобальное имя | Точка входа | Назначение |
 |---|---|---|
+| `Metric` | `Metric.get(id)`, `Metric.createRegistry(options?)` | Реестры, прикладные метрики и экспорт в Prometheus. |
 | `Database` | `Database.get(id)`, `Database.init()`, `Database.connect(url, options?)` | Именованная сессия или собственное подключение к SurrealDB. |
 | `DatabaseValue` | `DatabaseValue.recordId(table, key)`, `DatabaseValue.recordRange(table, start, end, options?)` | Типизированные адреса записей. |
 | `Volume` | `Volume.get(id)` | Класс со статическим методом выбора тома. Экземпляр предоставляет `get` и `find`. |
@@ -19,6 +20,56 @@
 | `Message` | `Message.builder()` | Создание сообщения для отправки в канал. |
 | `Instance` | `Instance.getVar(name)`, `Instance.isRunning()` | Параметры и сигнал остановки текущего инстанса. |
 | `console` | `console.log(...args)` | Запись строки в журнал рантайма. |
+
+## Metric
+
+`Metric.get("system")` возвращает глобальный реестр, `Metric.get(id)` выбирает объявленный в `[[metrics]]` реестр. Для неизвестного ID возникает `ReferenceError`. `Metric.createRegistry({prefix?, constLabels?} = {})` создаёт отдельный реестр в памяти. Сохранённые в именованном реестре значения доступны всем инстансам процесса и переживают перезапуск группы. Вызов фабрики с тем же определением возвращает доступ к общей метрике. Несовместимое определение вызывает исключение.
+
+```js
+const registry = Metric.get("system");
+const frames = registry.intCounter("frames_total", {
+    help: "Published frames",
+    labelNames: ["stream"],
+});
+frames.labels({stream: "annotated"}).inc();
+const text = Metric.encode(await registry.gather(), "text");
+```
+
+### Объявление и обновление
+
+Фабрики реестра принимают `(name, options)`. Строка `options.help` обязательна. Общие опции — `namespace`, `subsystem`, `constLabels` и упорядоченный массив `labelNames`. Значения меток — строки.
+
+| Фабрика | Методы скалярной метрики |
+|---|---|
+| `counter`, `intCounter` | `inc()`, `incBy(delta)`, `get()`, `reset()`. Приращение должно быть неотрицательным. |
+| `gauge`, `intGauge` | `set(value)`, `get()`, `inc()`, `dec()`, `add(delta)`, `sub(delta)`. |
+| `histogram` | `observe(value)`, `getSampleCount(): bigint`, `getSampleSum(): number`. Опция `buckets` задаёт конечные строго возрастающие границы. `Metric.defaultBuckets()`, `Metric.linearBuckets(start, width, count)` и `Metric.exponentialBuckets(start, factor, count)` возвращают массив границ. |
+
+`counter` и `gauge` по умолчанию используют `number`, опция `valueType` принимает `"f64"`, `"i64"` или `"u64"`. `intCounter` использует `u64`, `intGauge` — `i64`. Целые варианты принимают `bigint` или безопасный целый `number` в пределах выбранного типа и возвращают из `get()` значение `bigint`. Формат экспорта Prometheus может округлять большие целые значения.
+
+С непустым `labelNames` фабрика возвращает вектор. `vector.labels({name: value})` или `vector.labels([value, …])` выбирает скалярную серию. `vector.remove(labels)` удаляет серию, `vector.reset()` очищает вектор. `metric.snapshot()` возвращает синхронную копию одного скалярного образца.
+
+`histogram.startTimer(options?)` возвращает таймер. `stop()` записывает наблюдение в секундах, `discard()` отбрасывает его. Оба возвращают длительность и завершают таймер ровно один раз. `histogram.time(fn, options?)` учитывает и успешное завершение, и исключение, для Promise измеряет время до его разрешения или отклонения. Опция `{coarse: true}` доступна при `Metric.capabilities().coarseTimer`.
+
+`counter.local(options?)` и `histogram.local(options?)` создают локальный буфер инстанса. `flush()` публикует накопленные значения. У локального счётчика есть `inc`, `incBy`, `get`, `reset`, у гистограммы — `observe`, `getSampleCount`, `getSampleSum`, `clear` и таймеры. Локальный вектор поддерживает `labels`, `remove`, `flush`. Опция `flushIntervalMs` проверяет срок при обновлении серии. Возврат из модуля и штатная остановка публикуют остаток, необработанное исключение отбрасывает его.
+
+### Сбор и экспорт
+
+| Вызов | Результат |
+|---|---|
+| `registry.pullingGauge(name, options, fn)` | Регистрирует скалярный gauge. Синхронный `fn()` возвращает `number` при каждом сборе. |
+| `registry.collector({descriptors, collect})` | Регистрирует JS-коллектор. Дескриптор задаёт `{name, help, labelNames?, constLabels?}`. Синхронный `collect()` возвращает массив описанных семейств. Колбэки исполняются в инстансе владельца, при его остановке регистрации снимаются. |
+| `registry.register(collector)`, `registry.unregister(collector)` | Добавляют или снимают имеющийся прикладной коллектор в выбранном реестре. Повторный явный `register` вызывает ошибку. Встроенные семейства доступны для чтения. |
+| `collector.describe()`, `await collector.collect()`, `await registry.gather()` | Возвращают копии дескрипторов, семейств одного коллектора или всех семейств реестра соответственно. При ошибке JS-коллектора явный сбор отклоняет Promise. |
+| `Metric.encode(families, format)`, `Metric.contentType(format)` | Формат `"text"` возвращает строку, `"protobuf"` — `Uint8Array` с length-delimited семействами. `contentType` возвращает соответствующий MIME-тип. |
+| `registry.process({pid?, namespace?} = {})` | Регистрирует нативные метрики процесса. По умолчанию выбирает PID Spore. |
+| `await registry.push({job, grouping?, mode?, collectors?, families?})` | Отправляет данные в настроенный `[system.metrics.push]`. По умолчанию `mode: "replace"` заменяет группу через PUT, `"add"` обновляет переданные семейства через POST. Источник по умолчанию — весь реестр. Для выборки укажите либо `collectors`, либо готовые `families`. Именованный реестр добавляет ключ группировки `spore_registry`. `Metric.hostnameGroupingKey()` возвращает объект с меткой `instance`. |
+
+Семейство содержит `{name, help, type, metrics}`. Каждый образец содержит `labels` и опциональный `timestampMs`. Для `counter`, `gauge` и `untyped` значение хранится в `value`. У `histogram` есть `count`, `sum`, `buckets: [{upperBound, cumulativeCount}]`, у `summary` — `count`, `sum`, `quantiles: [{quantile, value}]`. JS-коллектор может вернуть любой из пяти типов.
+
+`Metric.capabilities()` возвращает четыре булевых поля. `protobuf` соответствует Cargo feature `metrics-protobuf`, `push` — `metrics-push`, `process` и `coarseTimer` требуют Linux и соответствующей feature `process` или `coarse-timer`.
+
+`[system.metrics] enabled = true` включает HTTP на `127.0.0.1:9091`. `GET /metrics` отдаёт `system`, `GET /metrics?registry=va` — только `va`. Неизвестный или закрытый для экспорта реестр даёт HTTP 404, пустой или повторный параметр `registry` — 400. При ошибке JS-коллектора HTTP отдаёт доступные семейства и число пропущенных коллекторов в `spore_scrape_collector_errors`. При выключенном HTTP остаются доступны прикладные метрики и явные привязки встроенных измерений. [Пример с двумя реестрами](../examples/project/metrics/README.md) · [Настройки и семейства метрик](ai/metrics.md)
 
 ## Database
 
@@ -91,6 +142,7 @@ for (const file of images) {
 
 - `await grabber.grab()` возвращает `Image`, при конце файла — `undefined`. При временном обрыве RTSP тот же Promise ожидает кадр после переподключения. Ожидание кадра за одну попытку ограничено 8 с, общий бюджет одного вызова — 25 с. Паузы между попытками растут с 250 мс до 2 с. Отказ в доступе, ошибка формата или исчерпание бюджета отклоняют Promise. После окончательной ошибки для новой серии попыток создайте новый Grabber.
 - `await recorder.record(image)` передаёт пиксели на вход FFmpeg. Все кадры одной записи должны иметь размеры первого кадра. Ошибки кодирования и публикации могут проявиться при следующей записи или закрытии. При потере RTSP-приёмника Recorder завершает запись ошибкой. Решение о запуске новой публикации принимает модуль.
+- Для RTSP время кадра отсчитывается по монотонным часам хоста с момента получения полного декодированного кадра в Grabber. Метка сохраняется при передаче через Channel, обрезке и рисовании на Canvas. Для изображений без метки, повторов и кадров, поступивших вне порядка, Recorder использует время записи и поддерживает возрастающие PTS. `setFrameRate` задаёт номинальную частоту RTSP и интервал ключевых кадров в кадрах. Для локального файла эта же настройка определяет фиксированный шаг времени каждого кадра.
 - `await grabber.close()` прерывает ожидающее чтение. `await recorder.close()` завершает принятую запись и выпускает отложенные кадры. Для файлов результатом служит новый файл H.264/Matroska. При закрытии до первого кадра файл не создаётся. Если целевой файл уже существует, запись завершается ошибкой и сохраняет его содержимое. Повторный вызов закрытия возвращает прежний результат.
 
 У одной сессии может выполняться одна операция с кадром. Второй одновременный вызов и вызов после начала закрытия отклоняют Promise. Инстансы работают независимо. [Пример с MediaMTX](../examples/project/media/README.md)

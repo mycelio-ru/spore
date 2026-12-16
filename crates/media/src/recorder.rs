@@ -1,5 +1,6 @@
 use ffmpeg_sidecar::command::FfmpegCommand;
 use std::ffi::OsStr;
+mod live;
 
 /// Encode the probe's RGB frame to Matroska or publish it over RTSP/TCP.
 pub fn probe(output: &OsStr, encoder: &OsStr) -> FfmpegCommand {
@@ -36,6 +37,7 @@ use std::{
     path::{Path, PathBuf},
     process::{ChildStdin, Stdio},
     sync::Arc,
+    time::Instant,
 };
 use tempfile::NamedTempFile;
 
@@ -48,12 +50,12 @@ enum State {
     Failed(String),
 }
 
-/// Blocking CFR H.264/Matroska file writer. Call close() to publish the recording.
 enum Destination {
     File(PathBuf),
     Rtsp(String),
 }
 
+/// Blocking H.264 encoder with CFR file output or timestamped live RTSP output.
 pub struct Recorder {
     output: Destination,
     interrupt: crate::Interrupt,
@@ -66,6 +68,7 @@ struct Session {
     stdin: Option<ChildStdin>,
     file: Option<NamedTempFile>,
     dimensions: (u32, u32),
+    live: Option<live::LiveInput>,
 }
 
 impl Session {
@@ -74,6 +77,7 @@ impl Session {
         interrupt: &crate::Interrupt,
         fps: u32,
         dimensions: (u32, u32),
+        first_frame_at: Instant,
     ) -> Result<Self> {
         let (w, h) = dimensions;
         let format = if w.is_multiple_of(2) && h.is_multiple_of(2) {
@@ -82,23 +86,23 @@ impl Session {
             "yuv444p"
         };
         let mut cmd = super::ffmpeg();
-        cmd.args([
-            "-xerror",
-            "-f",
-            "rawvideo",
-            "-pixel_format",
-            "rgb24",
-            "-video_size",
-            &format!("{w}x{h}"),
-            "-framerate",
-            &fps.to_string(),
-            "-i",
-            "pipe:0",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            format,
-        ]);
+        cmd.arg("-xerror");
+        match output {
+            Destination::File(_) => {
+                cmd.args([
+                    "-f",
+                    "rawvideo",
+                    "-pixel_format",
+                    "rgb24",
+                    "-video_size",
+                    &format!("{w}x{h}"),
+                    "-framerate",
+                    &fps.to_string(),
+                ]);
+            }
+            Destination::Rtsp(_) => live::input(&mut cmd),
+        }
+        cmd.args(["-i", "pipe:0", "-c:v", "libx264", "-pix_fmt", format]);
         let file = match output {
             Destination::File(path) => {
                 ensure!(!path.try_exists()?, "record output already exists");
@@ -112,6 +116,7 @@ impl Session {
                 Some(file)
             }
             Destination::Rtsp(url) => {
+                live::timing(&mut cmd, fps);
                 cmd.args([
                     "-preset",
                     "ultrafast",
@@ -132,12 +137,32 @@ impl Session {
             }
         };
         let mut child = cmd.as_inner_mut().spawn().context("start FFmpeg encoder")?;
+        let mut stdin = child.stdin.take().context("missing FFmpeg encoder stdin")?;
+        let encoder = interrupt.attach(child)?;
+        let live = match output {
+            Destination::Rtsp(_) => Some(live::LiveInput::start(
+                &mut stdin,
+                dimensions,
+                first_frame_at,
+            )?),
+            Destination::File(_) => None,
+        };
         Ok(Self {
-            stdin: child.stdin.take(),
-            encoder: interrupt.attach(child)?,
+            stdin: Some(stdin),
+            encoder,
             file,
             dimensions,
+            live,
         })
+    }
+
+    fn write_frame(&mut self, frame: &Image, at: Instant) -> Result<()> {
+        let stdin = self.stdin.as_mut().expect("encoder stdin open");
+        if let Some(live) = &mut self.live {
+            live.packet_header(stdin, frame.pixels().len(), at)?;
+        }
+        stdin.write_all(frame.pixels())?;
+        Ok(())
     }
 }
 
@@ -179,8 +204,9 @@ impl Recorder {
 
     pub fn record(&mut self, frame: Arc<Image>) -> Result<()> {
         let dimensions = (frame.width(), frame.height());
+        let at = frame.captured_at().unwrap_or_else(Instant::now);
         if matches!(self.state, State::Idle) {
-            match Session::start(&self.output, &self.interrupt, self.fps, dimensions) {
+            match Session::start(&self.output, &self.interrupt, self.fps, dimensions, at) {
                 Ok(session) => self.state = State::Writing(session),
                 Err(error) => return self.fail(error),
             }
@@ -197,10 +223,7 @@ impl Recorder {
         );
         // write_all borrows the frame until its last byte is copied to the pipe.
         let result = session
-            .stdin
-            .as_mut()
-            .expect("encoder stdin open")
-            .write_all(frame.pixels())
+            .write_frame(&frame, at)
             .context("send RGB24 frame to FFmpeg");
         if let Err(error) = result {
             return self.fail(error);

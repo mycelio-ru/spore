@@ -65,13 +65,17 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
                                 _ => return Err(invalid("unknown transaction option")),
                             }
                         }
-                        let tx = scope.db.request(begin).await.map_err(error)?;
+                        let request = scope.metrics.start("beginTransaction");
+                        let tx = request
+                            .finish(scope.db.request(begin).await)
+                            .map_err(error)?;
                         let tx = Rc::new(Mutex::new(TransactionState::Active(tx)));
                         ctx.borrow()
                             .get_data::<streams::Resources>()
                             .expect("database resources")
                             .track_transaction(&tx, &scope.db);
                         let client = Handle(Scope {
+                            metrics: scope.metrics,
                             db: scope.db,
                             transaction: Some(tx),
                             transactional: true,
@@ -137,12 +141,13 @@ fn transaction_methods(c: &mut ClassBuilder<'_>) {
                             else {
                                 unreachable!()
                             };
+                            let request = scope.metrics.start(name);
                             let client = if commit {
                                 scope.db.request(tx.commit()).await
                             } else {
                                 scope.db.request(tx.cancel()).await
-                            }
-                            .map_err(error)?;
+                            };
+                            let client = request.finish(client).map_err(error)?;
                             *state = TransactionState::Finished(client);
                             drop(state);
                             scope.transactional = false;

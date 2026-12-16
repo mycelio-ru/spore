@@ -7,6 +7,13 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
+prometheus = "0.14"
+base64 = "0.22"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+rustix = { version = "1", features = ["system"] }
+protobuf = "3.7"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+url = "2"
 ndarray = "0.17"
 boa_engine = "0.22.0"
 boa_gc = "0.22.0"

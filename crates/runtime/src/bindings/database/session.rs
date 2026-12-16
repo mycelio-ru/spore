@@ -161,7 +161,7 @@ impl Call {
         })
     }
 
-    async fn execute(self, client: &Sdk, owner: &Database) -> anyhow::Result<Value> {
+    async fn execute(self, client: &Sdk, owner: MeasuredClient<'_>) -> anyhow::Result<Value> {
         match self {
             Self::Health => owner.request(client.health()).await?,
             Self::Version => {
@@ -239,7 +239,10 @@ impl Call {
 }
 
 fn fresh() -> Client {
-    let mut client = Client::new(Arc::new(Database::init(Default::default())));
+    let mut client = Client::new(
+        Arc::new(Database::init(Default::default())),
+        Default::default(),
+    );
     client.owns_connection = true;
     client
 }
@@ -267,7 +270,11 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
             let scope = session(t)?;
             let lease = scope.lease().await?;
             let db = scope.db.with_client(lease.client().clone());
-            Ok(Client::from_data(Client::new(Arc::new(db)), &mut c.borrow_mut())?.into())
+            Ok(Client::from_data(
+                Client::new(Arc::new(db), scope.metrics.clone()),
+                &mut c.borrow_mut(),
+            )?
+            .into())
         }),
     )
     .method(
@@ -319,8 +326,10 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
                     Ok(JsPromise::from_async_fn(
                         async move |ctx| {
                             let lease = db.lease().await?;
-                            let value =
-                                call.execute(lease.client(), &db.db).await.map_err(error)?;
+                            let value = call
+                                .execute(lease.client(), db.measured(name))
+                                .await
+                                .map_err(error)?;
                             value::output(value, db.typed_results, &mut ctx.borrow_mut())
                         },
                         c,
