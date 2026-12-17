@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "metrics-push")]
+use spore_http::http::Method;
 
 pub(super) fn methods(class: &mut ClassBuilder<'_>) {
     class.method(js_string!("push"), 1, NativeFunction::from_fn_ptr(push));
@@ -43,8 +45,8 @@ fn prepare(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsPr
         .destination(&job, grouping, catalog.id_of(&registry))
         .map_err(|e| error("push", e))?;
     let method = match optional_string(&opts, "mode", ctx)?.as_deref() {
-        None | Some("replace") => reqwest::Method::PUT,
-        Some("add") => reqwest::Method::POST,
+        None | Some("replace") => Method::PUT,
+        Some("add") => Method::POST,
         _ => return Err(invalid("push mode must be replace or add")),
     };
     let collectors = opts.get(js_string!("collectors"), ctx)?;

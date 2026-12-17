@@ -5,7 +5,7 @@ edition.workspace = true
 publish = false
 
 [features]
-metrics-push = ["metrics-protobuf", "dep:base64", "dep:reqwest", "dep:rustix"]
+metrics-push = ["metrics-protobuf", "dep:base64", "dep:rustix"]
 default = ["metrics-protobuf"]
 metrics-protobuf = []
 coarse-timer = ["prometheus/nightly"]
@@ -14,7 +14,7 @@ process = ["prometheus/process"]
 
 [dependencies]
 base64 = { workspace = true, optional = true }
-reqwest = { workspace = true, optional = true }
+spore-http = { path = "../spore-http" }
 prometheus.workspace = true
 anyhow.workspace = true
 boa_engine.workspace = true

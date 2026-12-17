@@ -26,6 +26,8 @@
       <sourceFolder url="file://$MODULE_DIR$/crates/inference/tests" isTestSource="true" />
       <sourceFolder url="file://$MODULE_DIR$/crates/database/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/database/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/spore-http/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/spore-http/tests" isTestSource="true" />
       <excludeFolder url="file://$MODULE_DIR$/target" />
     </content>
     <orderEntry type="inheritedJdk" />

@@ -1,3 +1,4 @@
+use crate::Volumes;
 use boa_engine::{
     Context, JsArgs, JsData, JsNativeError, JsResult, JsValue, NativeFunction,
     class::{Class, ClassBuilder},
@@ -9,10 +10,8 @@ use boa_engine::{
     property::Attribute,
 };
 use boa_gc::{Finalize, Trace};
-use std::{collections::BTreeMap, rc::Rc, sync::Arc};
+use std::sync::Arc;
 use volume::Volume;
-
-pub(crate) type Volumes = Rc<BTreeMap<String, Arc<Volume>>>;
 
 fn string(value: &JsValue) -> JsResult<String> {
     value

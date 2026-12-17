@@ -102,6 +102,20 @@ fn json(
 #[derive(Trace, Finalize, JsData)]
 pub(super) struct Codec;
 
+pub(super) fn tree(value: &JsValue, ctx: &mut Context) -> JsResult<Value> {
+    json(value, &mut HashSet::new(), 0, ctx)
+}
+
+pub(super) fn marshal(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
+    serde_json::to_vec(&tree(value, ctx)?).map_err(|e| invalid(&e.to_string()))
+}
+
+pub(super) fn unmarshal(bytes: &[u8], ctx: &mut Context) -> JsResult<JsValue> {
+    let tree = serde_json::from_slice(bytes)
+        .map_err(|e| JsNativeError::syntax().with_message(e.to_string()))?;
+    JsValue::from_json(&tree, ctx)
+}
+
 impl Class for Codec {
     const NAME: &'static str = "Codec";
     const ATTRIBUTES: Attribute = Attribute::empty();
@@ -112,8 +126,7 @@ impl Class for Codec {
                 js_string!("marshal"),
                 1,
                 NativeFunction::from_fn_ptr(|_, args, ctx| {
-                    let tree = json(args.get_or_undefined(0), &mut HashSet::new(), 0, ctx)?;
-                    let bytes = serde_json::to_vec(&tree).map_err(|e| invalid(&e.to_string()))?;
+                    let bytes = marshal(args.get_or_undefined(0), ctx)?;
                     Ok(Bytes::from_data(bytes.into(), ctx)?.into())
                 }),
             )
@@ -122,9 +135,7 @@ impl Class for Codec {
                 1,
                 NativeFunction::from_fn_ptr(|_, args, ctx| {
                     let bytes = Bytes::from_value(args.get_or_undefined(0))?;
-                    let tree = serde_json::from_slice(bytes.as_slice())
-                        .map_err(|e| JsNativeError::syntax().with_message(e.to_string()))?;
-                    JsValue::from_json(&tree, ctx)
+                    unmarshal(bytes.as_slice(), ctx)
                 }),
             );
         Ok(())

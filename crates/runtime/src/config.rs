@@ -1,4 +1,5 @@
 mod database;
+pub mod http;
 mod model;
 pub(crate) use database::parse_endpoint;
 pub use database::{DatabaseAuthEnv, DatabaseConfig, DatabaseMode};
@@ -63,6 +64,10 @@ pub struct ConfigFile {
     volume: Vec<VolumeConfig>,
     model: Vec<model::ModelDeclaration>,
     database: Option<toml::Value>,
+    #[serde(rename = "http-server")]
+    http_servers: Vec<toml::Table>,
+    #[serde(rename = "http-client")]
+    http_clients: Vec<toml::Table>,
 }
 
 #[derive(Default, Deserialize)]
@@ -102,6 +107,8 @@ pub struct FsVolume {
 }
 
 pub struct Config {
+    pub http_servers: Vec<Arc<http::HttpServer>>,
+    pub http_clients: BTreeMap<String, http::HttpClient>,
     pub metrics: Arc<MetricCatalog>,
     pub databases: BTreeMap<String, DatabaseConfig>,
     pub models: BTreeMap<String, ModelConfig>,
@@ -224,6 +231,8 @@ impl ConfigFile {
             );
         }
         Ok(Config {
+            http_servers: http::servers(self.http_servers, &modules, &volumes)?,
+            http_clients: http::clients(self.http_clients)?,
             databases: database::resolve(self.database, config_dir, &mut metrics)?,
             models: model::resolve(self.model, config_dir, &mut metrics)?,
             metrics: Arc::new(metrics),

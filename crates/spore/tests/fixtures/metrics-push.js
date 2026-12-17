@@ -56,4 +56,5 @@ if (!caps.push) {
     va.unregister(recursive);
     await rejects(va.push({job:"refused", families:snapshot}),"HTTP 400");
     await rejects(va.push({job:"redirect", families:snapshot}),"HTTP 307");
+    await rejects(va.push({job:"created", families:snapshot}),"HTTP 201");
 }

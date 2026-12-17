@@ -33,14 +33,20 @@ pub struct Instance {
     pub group_id: String,
 }
 
-impl InstanceGroup {
-    pub fn new_instance(&self) -> Instance {
+impl InstanceId {
+    pub(crate) fn next() -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let id = NEXT_ID
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .expect("exhausted instance IDs");
+        Self(id)
+    }
+}
+
+impl InstanceGroup {
+    pub fn new_instance(&self) -> Instance {
         Instance {
-            id: InstanceId(id),
+            id: InstanceId::next(),
             group_id: self.id.clone(),
         }
     }

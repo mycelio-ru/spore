@@ -5,8 +5,11 @@ pub(crate) use media::Sessions;
 mod bytes;
 mod codec;
 pub(crate) mod database;
+pub(crate) mod http;
+pub(crate) mod http_client;
 mod volume;
-pub(crate) use volume::Volumes;
+pub(crate) mod websocket;
+use crate::Volumes;
 mod canvas;
 mod channel;
 mod console;
@@ -14,8 +17,8 @@ mod image;
 mod instance;
 mod message;
 mod metric;
-pub(crate) use metric::collector;
 pub(crate) use metric::Pending as PendingMetrics;
+pub(crate) use metric::collector;
 mod model;
 mod tensor;
 use crate::models::ModelRegistry;
@@ -27,6 +30,7 @@ use tokio::sync::watch;
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct Resources {
     pub volumes: Volumes,
+    pub http_clients: http_client::Clients,
     pub models: ModelRegistry,
     pub databases: crate::databases::Databases,
     pub metrics: std::sync::Arc<crate::metrics::MetricCatalog>,
@@ -41,6 +45,7 @@ pub(crate) fn register(
 ) -> JsResult<()> {
     let Resources {
         volumes,
+        http_clients,
         models,
         databases,
         metrics,
@@ -61,6 +66,9 @@ pub(crate) fn register(
     ctx.register_global_class::<bytes::Bytes>()?;
     ctx.register_global_class::<codec::Codec>()?;
     volume::register(ctx, volumes)?;
+    ctx.insert_data(http_clients);
+    ctx.register_global_class::<http_client::HttpClient>()?;
+    ctx.register_global_class::<websocket::Socket>()?;
     console::register(ctx)?;
     instance::register(ctx, vars, stop)?;
     message::register(ctx)?;

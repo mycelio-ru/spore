@@ -117,6 +117,8 @@ mod enabled {
                         StatusCode::BAD_REQUEST
                     } else if path.contains("/redirect/") {
                         StatusCode::TEMPORARY_REDIRECT
+                    } else if path.contains("/created/") {
+                        StatusCode::CREATED
                     } else if method == Method::POST {
                         StatusCode::ACCEPTED
                     } else {
@@ -146,7 +148,6 @@ password_env="SPORE_PUSH_TEST_PASSWORD""#
             String::from_utf8_lossy(&output.stdout)
         );
         let records = received.lock().unwrap();
-        assert_eq!(records.len(), 7);
         let paths = [
             (Method::PUT, "job/probe/spore_registry/system"),
             (Method::PUT, "job/probe/spore_registry/va"),
@@ -158,7 +159,9 @@ password_env="SPORE_PUSH_TEST_PASSWORD""#
             (Method::POST, "job/probe/spore_registry/va"),
             (Method::PUT, "job/refused/spore_registry/va"),
             (Method::PUT, "job/redirect/spore_registry/va"),
+            (Method::PUT, "job/created/spore_registry/va"),
         ];
+        assert_eq!(records.len(), paths.len());
         for ((m, p, _), (method, path)) in records.iter().zip(paths) {
             assert_eq!(m, &method);
             assert_eq!(p, &format!("/gateway/metrics/{path}"));

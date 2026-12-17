@@ -2,6 +2,7 @@ mod bindings;
 pub mod config;
 mod databases;
 mod executor;
+pub mod http;
 pub mod instance;
 pub mod metrics;
 mod models;
@@ -20,6 +21,9 @@ use std::time::Instant;
 use std::{cell::RefCell, rc::Rc};
 use tokio::sync::watch;
 use tracing::{debug, error, info};
+
+pub type Volumes =
+    std::sync::Arc<std::collections::BTreeMap<String, std::sync::Arc<volume::Volume>>>;
 
 pub struct Runtime {
     config: Config,
@@ -47,7 +51,11 @@ impl Runtime {
         self.channels.get(id).cloned()
     }
 
-    pub async fn run(self, mut stop: watch::Receiver<bool>) -> Result<()> {
+    pub async fn run(self, stop: watch::Receiver<bool>) -> Result<()> {
+        self.prepare(stop.clone()).await?.run(stop).await
+    }
+
+    pub async fn prepare(self, stop: watch::Receiver<bool>) -> Result<PreparedRuntime> {
         let config = &self.config;
         let models = models::load_models(&config.models)?;
         let volumes = config
@@ -64,19 +72,73 @@ impl Runtime {
                 Ok((id.clone(), std::sync::Arc::new(volume)))
             })
             .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
-        let volumes = Rc::new(volumes);
+        let volumes = Volumes::new(volumes);
         let databases = databases::load(&config.databases, &config.metrics).await?;
+        let http_clients = config
+            .http_clients
+            .iter()
+            .map(|(id, options)| {
+                let client = options
+                    .build()
+                    .with_context(|| format!("build http-client '{id}'"))?;
+                Ok((id.clone(), Rc::new(client)))
+            })
+            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
         let resources = bindings::Resources {
+            http_clients: Rc::new(http_clients),
             volumes,
             models,
             databases,
             metrics: config.metrics.clone(),
         };
+        self.validate_http(&resources, &stop).await?;
+        let capacity = config
+            .http_servers
+            .iter()
+            .fold(0usize, |n, s| n.saturating_add(s.limits.max_in_flight))
+            .clamp(1, tokio::sync::Semaphore::MAX_PERMITS);
+        let (dispatcher, requests) = http::Dispatcher::new(capacity);
+        Ok(PreparedRuntime {
+            runtime: self,
+            resources,
+            dispatcher,
+            requests,
+        })
+    }
+}
+
+pub struct PreparedRuntime {
+    runtime: Runtime,
+    resources: bindings::Resources,
+    dispatcher: http::Dispatcher,
+    requests: tokio::sync::mpsc::Receiver<http::Invocation>,
+}
+
+impl PreparedRuntime {
+    pub fn volumes(&self) -> Volumes {
+        self.resources.volumes.clone()
+    }
+
+    pub fn dispatcher(&self) -> http::Dispatcher {
+        self.dispatcher.clone()
+    }
+
+    pub async fn run(self, mut stop: watch::Receiver<bool>) -> Result<()> {
+        let Self {
+            runtime,
+            resources,
+            dispatcher: _dispatcher,
+            mut requests,
+        } = self;
+        let config = &runtime.config;
+        let mut handlers = FuturesUnordered::new();
+        let (stop_handlers, handler_signal) = watch::channel(false);
         let mut scheduler = Scheduler::new(config, Instant::now());
         let mut active = FuturesUnordered::new();
         let mut failure = None;
         loop {
             if *stop.borrow() {
+                stop_handlers.send_replace(true);
                 let stopping = scheduler.shutdown();
                 debug!(?stopping, "Stopping instances");
                 while let Some((_id, _, result)) = active.next().await {
@@ -84,6 +146,7 @@ impl Runtime {
                         failure.get_or_insert(error);
                     }
                 }
+                while handlers.next().await.is_some() {}
                 return failure.map_or(Ok(()), Err);
             }
             for instance in scheduler.poll(Instant::now()) {
@@ -91,7 +154,7 @@ impl Runtime {
                 let stop = stop.clone();
                 let access = ChannelAccess {
                     id: instance.id,
-                    channels: self.channels.clone(),
+                    channels: runtime.channels.clone(),
                 };
                 let resources = resources.clone();
                 let metrics = config.metrics.instances.get(&group.id);
@@ -123,10 +186,19 @@ impl Runtime {
                 });
             }
             let deadline = scheduler.next_start();
-            if active.is_empty() && deadline.is_none() {
+            if active.is_empty()
+                && deadline.is_none()
+                && (config.http_servers.is_empty() || failure.is_some())
+            {
+                stop_handlers.send_replace(true);
+                while handlers.next().await.is_some() {}
                 return failure.map_or(Ok(()), Err);
             }
             tokio::select! {
+                Some(request) = requests.recv() => {
+                    handlers.push(runtime.handle_http(request, &resources, handler_signal.clone()));
+                }
+                Some(()) = handlers.next(), if !handlers.is_empty() => {}
                 changed = stop.changed() => { changed.context("stop signal disconnected")?; }
                 () = async { if let Some(at) = deadline { tokio::time::sleep_until(at.into()).await; } }, if deadline.is_some() => {}
                 Some((id, metrics, result)) = active.next(), if !active.is_empty() => {

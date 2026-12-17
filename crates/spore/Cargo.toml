@@ -20,8 +20,15 @@ anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 [dev-dependencies]
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
+spore-http = { path = "../spore-http" }
+serde_json.workspace = true
+yaml_serde.workspace = true
 tempfile = "3"
 toml = { workspace = true }
 axum.workspace = true
 prometheus.workspace = true
 protobuf.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }

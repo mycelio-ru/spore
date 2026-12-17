@@ -43,20 +43,46 @@ impl JobExecutor for Jobs {
 }
 
 impl Jobs {
-    pub async fn finish(&self, promise: JsPromise, ctx: &mut Context) -> JsResult<()> {
-        let result = promise.into_js_future(ctx)?;
-        tokio::pin!(result);
+    pub async fn finish(&self, promise: JsPromise, ctx: &mut Context) -> JsResult<JsValue> {
+        self.finish_then(promise, ctx, false, async |_| Ok(None))
+            .await
+    }
+
+    pub async fn finish_then(
+        &self,
+        promise: JsPromise,
+        ctx: &mut Context,
+        yield_between_jobs: bool,
+        after_load: impl AsyncFnOnce(&mut Context) -> JsResult<Option<JsPromise>>,
+    ) -> JsResult<JsValue> {
+        let mut after_load = Some(after_load);
+        let mut result = promise.into_js_future(ctx)?;
         let mut requests =
             ctx.remove_data::<tokio::sync::mpsc::Receiver<crate::metrics::callback::Request>>();
         let ctx = RefCell::new(ctx);
         let mut pending = FuturesUnordered::new();
         loop {
-            self.ready.clone().run_jobs(&mut ctx.borrow_mut())?;
+            if yield_between_jobs {
+                self.ready.clone().run_jobs_async(&ctx).await?;
+            } else {
+                self.ready.clone().run_jobs(&mut ctx.borrow_mut())?;
+            }
             for job in self.native.take() {
                 pending.push(job.call(&ctx));
             }
             tokio::select! {
-                result = &mut result => return result.map(|_| ()),
+                settled = &mut result => {
+                    let value = settled?;
+                    if let Some(after_load) = after_load.take() {
+                        // This loop alone polls the native jobs which borrow this context.
+                        let mut context = ctx.borrow_mut();
+                        if let Some(promise) = after_load(&mut context).await? {
+                            result = promise.into_js_future(&mut context)?;
+                            continue;
+                        }
+                    }
+                    return Ok(value);
+                },
                 Some(job) = pending.next(), if !pending.is_empty() => { job?; },
                 Some(request) = async {match &mut requests {Some(rx)=>rx.recv().await,None=>std::future::pending().await}} => {
                     crate::bindings::collector::respond(request, &mut ctx.borrow_mut());

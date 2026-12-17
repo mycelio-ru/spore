@@ -7,7 +7,7 @@ use rustix::io::Errno;
 use std::{
     ffi::OsStr,
     fs,
-    io::{Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom},
     os::unix::ffi::OsStrExt,
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
@@ -17,6 +17,14 @@ const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC);
 const CHILD_DIR: OFlags = DIRECTORY.union(OFlags::NOFOLLOW);
+
+fn open_error(error: Errno) -> io::Error {
+    match error {
+        Errno::LOOP => io::Error::new(io::ErrorKind::PermissionDenied, error),
+        Errno::NAMETOOLONG | Errno::NXIO => io::Error::new(io::ErrorKind::InvalidInput, error),
+        _ => error.into(),
+    }
+}
 
 // Outside the UTF-8 namespace exposed by File, including while a write is in flight.
 const STAGING_PREFIX: &[u8] = b".spore-\xff";
@@ -56,7 +64,7 @@ impl Volume {
     }
 
     // Resolve every component relative to an open directory, refusing symlink traversal.
-    fn directory(&self, path: &str, create: bool) -> Result<fs::File> {
+    fn directory(&self, path: &str, create: bool) -> io::Result<fs::File> {
         let mut dir = self.root.try_clone()?;
         for component in path.split('/').filter(|p| !p.is_empty()) {
             let child = openat(&dir, component, CHILD_DIR, Mode::empty());
@@ -66,10 +74,11 @@ impl Volume {
                         Ok(()) | Err(Errno::EXIST) => (),
                         Err(e) => return Err(e.into()),
                     }
-                    openat(&dir, component, CHILD_DIR, Mode::empty())?
+                    openat(&dir, component, CHILD_DIR, Mode::empty())
                 }
-                result => result?,
+                result => result,
             }
+            .map_err(open_error)?
             .into();
         }
         Ok(dir)
@@ -115,8 +124,16 @@ impl Volume {
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
         let dir = self.directory(parent, false)?;
         let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
-        let file = fs::File::from(openat(&dir, name, flags, Mode::empty())?);
-        ensure!(file.metadata()?.is_file(), "expected a regular file");
+        let file = fs::File::from(openat(&dir, name, flags, Mode::empty()).map_err(open_error)?);
+        let kind = file.metadata()?.file_type();
+        if !kind.is_file() {
+            let code = if kind.is_dir() {
+                io::ErrorKind::IsADirectory
+            } else {
+                io::ErrorKind::InvalidInput
+            };
+            return Err(io::Error::new(code, "expected a regular file").into());
+        }
         Ok(file)
     }
 

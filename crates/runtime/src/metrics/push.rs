@@ -2,7 +2,10 @@ use super::{PushConfig, wire::Format};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use prometheus::{core::Desc, proto::MetricFamily};
-use reqwest::{Client, Method, StatusCode};
+use spore_http::{
+    Client,
+    http::{Method, StatusCode, header},
+};
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 use url::Url;
@@ -50,10 +53,7 @@ impl Gateway {
             }
             _ => anyhow::bail!("system.metrics.push requires username and password_env together"),
         };
-        let client = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10))
-            .build()?;
+        let client = spore_http::client(Duration::from_secs(10))?;
         Ok(Self { url, client, auth })
     }
 
@@ -133,15 +133,12 @@ impl Gateway {
         let mut request = self
             .client
             .request(method, dest.url)
-            .header(
-                reqwest::header::CONTENT_TYPE,
-                Format::Protobuf.content_type(),
-            )
+            .header(header::CONTENT_TYPE, Format::Protobuf.content_type())
             .body(bytes);
         if let Some((username, password)) = &self.auth {
             request = request.basic_auth(username, Some(password));
         }
-        let response = request.send().await.map_err(reqwest::Error::without_url)?;
+        let response = request.send().await.map_err(|error| error.without_url())?;
         ensure!(
             matches!(response.status(), StatusCode::OK | StatusCode::ACCEPTED),
             "Pushgateway returned HTTP {}",

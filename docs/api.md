@@ -8,6 +8,8 @@
 | `Database` | `Database.get(id)`, `Database.init()`, `Database.connect(url, options?)` | Именованная сессия или собственное подключение к SurrealDB. |
 | `DatabaseValue` | `DatabaseValue.recordId(table, key)`, `DatabaseValue.recordRange(table, start, end, options?)` | Типизированные адреса записей. |
 | `Volume` | `Volume.get(id)` | Класс со статическим методом выбора тома. Экземпляр предоставляет `get` и `find`. |
+| `HttpClient` | `HttpClient.get(id)` | Именованный клиент HTTP(S) и WebSocket. |
+| `WebSocketSession` | `client.connectWebSocket(path)`, аргумент callback в `request.upgradeWebSocket(callback)` | Обмен сообщениями по открытому соединению. |
 | `Grabber` | `Grabber.builder()` | Чтение кадров из файла или RTSP. |
 | `Recorder` | `Recorder.builder()` | Запись кадров в файл или публикация в RTSP. |
 | `Image` | `Image.decode(bytes)`, `Image.fromTensor(tensor, {layout})` | Создание RGB8-кадра из JPEG или тензора. |
@@ -135,6 +137,93 @@ for (const file of images) {
     console.log(file.path, header.length);
 }
 ```
+
+## HTTP и WebSocket
+
+### Входящий HTTP-запрос
+
+В `[[http-server]]` поле `module` выбирает JS-модуль, а в `[[http-server.endpoint]]` поле `handler` задаёт имя экспортированной функции. Spore вызывает её в отдельном инстансе для каждого запроса и ожидает объект ответа или Promise с этим объектом. Ниже `echo` обслуживает `POST /echo/{label}`, а `downloadReport` — `GET /reports/latest`. [Полная конфигурация проекта](ai/http.md#1-конфигурация)
+
+| Поле или метод | Что получает обработчик |
+|---|---|
+| `request.method`, `request.path`, `request.params` | HTTP-метод, путь без строки запроса и объект с декодированными значениями именованных сегментов пути. |
+| `request.rawQuery`, `request.query` | Исходная строка после `?` и декодированные пары параметров, включая повторы. |
+| `request.headers` | Заголовки с поиском по имени без учёта регистра. |
+| `request.body`, `request.text()`, `request.json()` | Неизменяемые `Bytes` и два способа синхронно прочитать их как UTF-8 или JSON. Неперехваченная ошибка декодирования входного тела даёт HTTP 400. |
+
+У `request.query`, `request.headers` и заголовков ответа клиента есть `get(name)` для первого значения и `getAll(name)` для всех. Для отсутствующего имени они возвращают `undefined` и `[]` соответственно. Перебор `for (const [name, value] of fields)` сохраняет повторные значения. Имена query-параметров чувствительны к регистру.
+
+```js
+// operator.js
+export function echo(request) {
+    return { json: { label: request.params.label, value: request.json() } };
+}
+
+export function downloadReport() {
+    return {
+        headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": 'attachment; filename="latest.pdf"',
+        },
+        body: Volume.get("reports").get("latest.pdf"),
+    };
+}
+```
+
+Ответ принимает `status` от 200 до 599 (по умолчанию 200) и `headers` как объект строк или массив пар для повторяющихся имён. Поле `json` кодирует значение, включая `null`. Поле `body` принимает строку, `Bytes`, `Uint8Array` или `File` из тома. Выбирайте одно из этих полей или опустите оба для пустого ответа. Файл передаётся частями. Длину и заголовки соединения формирует транспорт.
+
+### Исходящий HTTP-запрос
+
+`HttpClient.get(id)` синхронно выбирает клиент из `[[http-client]]`. Неизвестный ID вызывает `ReferenceError`. Клиент доступен в фоновом инстансе и в обработчике запроса. Для клиента с `base_url` можно задать относительный путь или полный URL с теми же схемой, хостом и портом. Клиенту без базы передаётся полный URL. [Параметры клиента](ai/http.md#4-именованные-клиенты)
+
+```js
+// client.js
+export async function sendReady() {
+    const client = HttpClient.get("operator-api");
+    const response = await client.request("echo/test", {
+        method: "POST",
+        json: { ready: true },
+    });
+    if (!response.ok) throw Error("HTTP " + response.status + " " + response.text());
+    return response.json();
+}
+```
+
+`client.request(url, options = {})` по умолчанию выполняет GET. Опции `method`, `headers`, `query`, `json` и `body` относятся к одному вызову. Заголовки вызова заменяют одноимённые значения из конфига. Для `query` подходят объект строк и массив пар, например `[["tag", "a"], ["tag", "b"]]`. Они добавляются к параметрам URL. Форматы `json` и `body` такие же, как у ответа обработчика.
+
+Promise возвращает `status`, `ok`, `headers`, `body: Bytes` и синхронные методы `text()`, `json()`. Свойство `ok` истинно для 2xx. При 3xx клиент возвращает ответ с `Location`, при 4xx и 5xx статус и тело также доступны модулю. Сетевой сбой, ошибка TLS, превышение `timeout_ms` или `max_response_bytes` отклоняют Promise.
+
+### WebSocket-сессия
+
+Функция из `[[http-server.websocket]].handler` может вернуть обычный HTTP-ответ до переключения протокола. Чтобы принять соединение, верните `request.upgradeWebSocket(callback)`. Callback получает `WebSocketSession`. После его завершения Spore закрывает сессию. Именованный клиент открывает такую же сессию через `await client.connectWebSocket(path)`. Относительный путь на базе HTTP соответствует WS, на базе HTTPS — WSS с проверкой сертификата. [Настройка маршрута и лимитов](ai/http.md#41-websocket-на-сервере-и-клиенте)
+
+| Вызов | Результат | Поведение |
+|---|---|---|
+| `socket.send(message)` | `Promise<void>` | Передаёт строку, `Bytes` или `Uint8Array`. Дождитесь записи перед изменением переданного массива. |
+| `socket.recv()` | `Promise<string \| Bytes \| null>` | Возвращает следующее целое сообщение или `null` после штатного закрытия. При обрыве связи ожидающие чтение и запись отклоняются. |
+| `socket.close()` | `Promise<void>` | Начинает штатное закрытие и ожидает его завершения. |
+
+```js
+// events.js
+export function events(request) {
+    return request.upgradeWebSocket(async socket => {
+        const message = await socket.recv();
+        if (message !== null) await socket.send(message);
+    });
+}
+```
+
+```js
+const socket = await HttpClient.get("operator-api").connectWebSocket("/ws/events");
+try {
+    await socket.send("ping");
+    console.log(await socket.recv());
+} finally {
+    await socket.close();
+}
+```
+
+HTTP-таймаут ограничивает рукопожатие. Для открытых входящих соединений действуют отдельная квота `max_sessions` и лимит одного сообщения `max_message_bytes`. Для исходящей сессии размер сообщения в обоих направлениях ограничен настройкой клиента `max_response_bytes`.
 
 ## Grabber и Recorder
 

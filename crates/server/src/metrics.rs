@@ -8,13 +8,14 @@ use axum::{
 };
 use runtime::metrics::MetricCatalog;
 use runtime::metrics::wire::Format;
+use spore_http::{Limits, Server};
 use std::sync::Arc;
-use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
+use tokio::{sync::oneshot, task::JoinHandle};
 use tracing::info;
 
 pub(super) struct Exporter {
     shutdown: oneshot::Sender<()>,
-    task: JoinHandle<std::io::Result<()>>,
+    task: JoinHandle<Result<()>>,
 }
 
 impl Exporter {
@@ -23,45 +24,41 @@ impl Exporter {
             return Ok(None);
         }
         let address = metrics.http.listen;
-        let listener = TcpListener::bind(address)
-            .await
-            .with_context(|| format!("bind system.metrics.listen {address}"))?;
-        info!(address = %listener.local_addr()?, path = %metrics.http.path, "Serving Prometheus metrics");
-        let timeout = metrics.http.timeout();
-        let app = Router::new().fallback_service(get(scrape).with_state(metrics));
+        let collect_timeout = metrics.http.timeout();
+        let mut limits = Limits::default();
+        // A timed-out collector still needs time to encode and send the partial scrape.
+        limits.timeout += collect_timeout;
         let (shutdown, stopped) = oneshot::channel();
-        let listener = listener.into_std()?;
+        let (bound, ready) = oneshot::channel();
         // A synchronous Boa callback can occupy the entire application executor.
         let http_runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         let task = tokio::task::spawn_blocking(move || {
             http_runtime.block_on(async move {
-                let listener = TcpListener::from_std(listener)?;
-                let (drain, draining) = oneshot::channel::<()>();
-                let server = axum::serve(listener, app)
-                    .with_graceful_shutdown(async {
-                        let _ = draining.await;
-                    })
-                    .into_future();
-                tokio::pin!(server);
-                tokio::select! {
-                    result = &mut server => return result,
-                    _ = stopped => {}
-                }
-                let _ = drain.send(());
-                tokio::time::timeout(timeout, server)
-                    .await
-                    .unwrap_or(Ok(()))
+                let app = Router::new().fallback_service(get(scrape).with_state(metrics.clone()));
+                let server = match Server::bind(address, app, limits).await {
+                    Ok(server) => server,
+                    Err(error) => {
+                        let _ = bound.send(Err(error));
+                        return Ok(());
+                    }
+                };
+                info!(address = %server.local_addr(), path = %metrics.http.path, "Serving Prometheus metrics");
+                let _ = bound.send(Ok(()));
+                let _ = stopped.await;
+                tokio::time::timeout(collect_timeout, server.stop()).await.unwrap_or(Ok(()))
             })
         });
+        ready
+            .await?
+            .with_context(|| format!("bind system.metrics.listen {address}"))?;
         Ok(Some(Self { shutdown, task }))
     }
 
     pub async fn stop(self) -> Result<()> {
         let _ = self.shutdown.send(());
-        self.task.await??;
-        Ok(())
+        self.task.await?
     }
 }
 
@@ -177,8 +174,9 @@ mod tests {
     use super::*;
     use prometheus::{IntCounter, IntCounterVec, Opts};
     use runtime::config::ConfigFile;
-    use std::{net::SocketAddr, path::Path};
+    use std::{net::SocketAddr, path::Path, time::Duration};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     fn catalog(source: &str) -> Arc<MetricCatalog> {
         toml::from_str::<ConfigFile>(source)
@@ -212,6 +210,7 @@ mod tests {
 enabled=true
 listen="{addr}"
 path="/custom"
+collect_timeout_ms=250
 [[metrics]]
 id="va"
 const_labels={{board="orin"}}
@@ -246,14 +245,21 @@ export=false
 
         drop(listener);
         let exporter = Exporter::start(metrics).await.unwrap().unwrap();
+        let client = spore_http::client(Duration::from_secs(5)).unwrap();
+        let url = format!("http://{addr}");
         for (path, sample) in [
             ("/custom", "probe_total 1"),
             ("/custom?registry=va", "probe_total{board=\"orin\"} 2"),
             ("/custom?registry=second%20registry", "second_probe_total 3"),
         ] {
-            let body = request(addr, path).await;
-            assert!(body.starts_with("HTTP/1.1 200"), "{body}");
-            assert!(body.contains("text/plain; version=0.0.4"));
+            let response = client.get(format!("{url}{path}")).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                prometheus::TEXT_FORMAT
+            );
+            assert_eq!(response.headers()[header::VARY], "Accept");
+            let body = response.text().await.unwrap();
             assert!(body.lines().any(|line| line == sample));
             assert_eq!(
                 body.lines()
@@ -262,6 +268,45 @@ export=false
                 1
             );
         }
+        let target = format!("{url}/custom?registry=va");
+        let response = client
+            .get(&target)
+            .header(header::ACCEPT, prometheus::PROTOBUF_FORMAT)
+            .send()
+            .await
+            .unwrap();
+        if cfg!(feature = "metrics-protobuf") {
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                prometheus::PROTOBUF_FORMAT
+            );
+            assert_eq!(response.headers()[header::VARY], "Accept");
+            let bytes = response.bytes().await.unwrap();
+            let mut input = protobuf::CodedInputStream::from_bytes(&bytes);
+            let mut count = None;
+            while !input.eof().unwrap() {
+                let family = input
+                    .read_message::<prometheus::proto::MetricFamily>()
+                    .unwrap();
+                if family.name() == "probe_total" {
+                    count = Some(family.metric[0].get_counter().value());
+                }
+            }
+            assert_eq!(count, Some(2.0));
+        } else {
+            assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+        }
+        assert_eq!(
+            client
+                .get(&target)
+                .header(header::ACCEPT, "application/json")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_ACCEPTABLE
+        );
         for (path, status) in [
             ("/metrics", 404),
             ("/custom?registry=private", 404),
@@ -275,7 +320,20 @@ export=false
                     .starts_with(&format!("HTTP/1.1 {status}"))
             );
         }
-        exporter.stop().await.unwrap();
+        let mut pending = tokio::net::TcpStream::connect(addr).await.unwrap();
+        pending.write_all(b"GET /custom HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n").await.unwrap();
+        const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+        let mut reply = [0; CONTINUE.len()];
+        tokio::time::timeout(Duration::from_secs(2), pending.read_exact(&mut reply))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply, CONTINUE);
+        tokio::time::timeout(Duration::from_secs(2), exporter.stop())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.read(&mut reply).await.unwrap(), 0);
         assert!(TcpListener::bind(addr).await.is_ok());
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
