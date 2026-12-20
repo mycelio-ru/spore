@@ -7,12 +7,13 @@ try {
     while (Instance.isRunning()) {
         const image = await grabber.grab();
         if (image === undefined) break;
-        await frames.send(Message.builder().setField("frame", image).build());
+        await frames.send(frames.type === "image" ? image : Message.builder().setField("frame", image).build());
     }
 } finally {
     try {
         if (grabber) await grabber.close();
     } finally {
-        await frames.send(Message.builder().build());
+        if (frames.type === "image") frames.close();
+        else await frames.send(Message.builder().build());
     }
 }

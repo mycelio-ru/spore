@@ -9,6 +9,7 @@ id = "va"
 
 [[channel]]
 id = "events"
+publish = true
 capacity = 0
 
 [[channel.metrics]]

@@ -1,0 +1,10 @@
+[package]
+name = "audio"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+libloading.workspace = true
+native-api = { path = "../native-api" }

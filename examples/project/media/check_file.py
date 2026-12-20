@@ -22,9 +22,12 @@ def decode(directory, filename):
                   "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1")
 
 
-def check(binary, directory):
+def check(binary, directory, typed):
     shutil.copytree(EXAMPLE / "src", directory / "src")
-    shutil.copyfile(EXAMPLE / "file.toml", directory / "file.toml")
+    config = (EXAMPLE / "file.toml").read_text()
+    if typed:
+        config = config.replace('[[channel]]', '[[channel]]\ntype = "image"', 1)
+    (directory / "file.toml").write_text(config)
     # Distinct two-tone frames make a lost, duplicated or reordered frame detectable.
     frames = bytearray()
     for i in range(COUNT):
@@ -52,12 +55,14 @@ def check(binary, directory):
             errors = [abs(a - b) for a, b in zip(actual[channel::3], expected[channel::3])]
             if sum(errors) / len(errors) > 3 or max(errors) > 12:
                 raise ValueError(f"frame {i}, RGB channel {channel} differs from reference")
-    print(f"Verified {COUNT} ordered {WIDTH}x{HEIGHT} frames, including the final frame.")
+    kind = "image" if typed else "message"
+    print(f"{kind} verified {COUNT} ordered {WIDTH}x{HEIGHT} frames, including the final frame.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spore", type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory() as work:
-        check(args.spore.resolve(), Path(work))
+    for typed in (False, True):
+        with tempfile.TemporaryDirectory() as work:
+            check(args.spore.resolve(), Path(work), typed)

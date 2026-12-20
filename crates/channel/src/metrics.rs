@@ -36,6 +36,12 @@ pub(super) enum Direction {
     Recv,
 }
 
+pub(super) enum Outcome {
+    Ready,
+    Cancelled,
+    Closed,
+}
+
 impl Direction {
     fn gauge(self, pending: &Pending) -> &IntGauge {
         match self {
@@ -59,13 +65,17 @@ impl Metrics {
         self.wait.as_ref().map(|_| Instant::now())
     }
 
-    pub(super) fn finished(&self, op: Direction, start: Option<Instant>, ready: bool) {
+    pub(super) fn finished(&self, op: Direction, start: Option<Instant>, outcome: Outcome) {
         if let Some(pending) = &self.pending {
             op.gauge(pending).dec();
         }
         if let (Some(wait), Some(start)) = (&self.wait, start) {
             let elapsed = start.elapsed().as_secs_f64();
-            let outcome = if ready { "ready" } else { "cancelled" };
+            let outcome = match outcome {
+                Outcome::Ready => "ready",
+                Outcome::Cancelled => "cancelled",
+                Outcome::Closed => "closed",
+            };
             wait.with_label_values(&[op.label(), outcome])
                 .observe(elapsed);
         }

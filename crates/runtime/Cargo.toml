@@ -13,6 +13,10 @@ cuda = ["inference/cuda"]
 process = ["prometheus/process"]
 
 [dependencies]
+audio = { path = "../audio" }
+message = { path = "../message" }
+signal = { path = "../signal" }
+signal-processor-abi = { path = "../signal/processor/abi" }
 base64 = { workspace = true, optional = true }
 spore-http = { path = "../spore-http" }
 prometheus.workspace = true
@@ -41,4 +45,5 @@ volume = { path = "../volume" }
 rustix = { workspace = true, optional = true }
 
 [dev-dependencies]
+libloading.workspace = true
 protobuf.workspace = true

@@ -39,6 +39,7 @@ enabled=true
 id='ops'
 [[channel]]
 id='hold'
+publish = true
 capacity=0
 [[module]]
 name='hold'
@@ -248,7 +249,8 @@ restart={{policy='never'}}
 
 #[tokio::test]
 async fn channel_metrics_share_native_and_js_traffic_across_restarts() -> Result<()> {
-    use channel::{Message, Operation};
+    use channel::Operation;
+    use runtime::Message;
     let dir = tempfile::tempdir()?;
     std::fs::write(
         dir.path().join("consumer.js"),
@@ -285,6 +287,7 @@ max=1
 restart={policy="on_failure",delay_ms=1,max_retries=1}
 [[channel]]
 id="frames"
+publish = true
 capacity=1
 policy="drop"
 [[channel.metrics]]
@@ -294,6 +297,7 @@ registry="ops"
 collect=["traffic","residence"]
 [[channel]]
 id="meeting"
+publish = true
 capacity=0
 [[channel.metrics]]
 collect=["buffer","traffic","pending","wait","residence"]
@@ -316,29 +320,26 @@ collect=[]
     let run = Runtime::new(config);
     let frames = run.channel("frames").unwrap();
     for _ in 0..5 {
-        assert!(matches!(
-            frames.borrow_mut().send(owner, Message::default()),
-            Operation::Ready(())
-        ));
+        frames.try_send(Message::default()).unwrap();
     }
     assert_eq!(value("spore_channel_dropped_total", "frames"), Some(4.));
-    assert_eq!(frames.borrow().dropped(), 4);
+    assert_eq!(frames.dropped(), 4);
     let (_stop, signal) = watch::channel(false);
 
     let meeting = run.channel("meeting").unwrap();
-    let direct = meeting.borrow_mut().recv(owner);
-    assert!(matches!(
-        meeting.borrow_mut().send(owner, Message::default()),
-        Operation::Ready(())
-    ));
+    assert!(meeting.try_send(Message::default()).is_err());
+    assert_eq!(value("spore_channel_accepted_total", "meeting"), Some(0.));
+    assert_eq!(value("spore_channel_delivered_total", "meeting"), Some(0.));
+    let direct = meeting.recv(owner);
+    meeting.try_send(Message::default()).unwrap();
     let Operation::Pending(read) = direct else {
         panic!("expected a waiting reader")
     };
     read.await?;
-    let Operation::Pending(write) = meeting.borrow_mut().send(owner, Message::default()) else {
+    let Operation::Pending(write) = meeting.send(owner, Message::default()) else {
         panic!("expected a waiting writer")
     };
-    assert!(meeting.borrow_mut().try_recv().is_some());
+    assert!(meeting.try_recv().unwrap().is_some());
     write.await?;
     assert_eq!(value("spore_channel_queue_depth", "meeting"), Some(0.));
     assert_eq!(
@@ -348,13 +349,13 @@ collect=[]
 
     let block = run.channel("default").unwrap();
     assert!(matches!(
-        block.borrow_mut().send(owner, Message::default()),
+        block.send(owner, Message::default()),
         Operation::Ready(())
     ));
-    let Operation::Pending(next) = block.borrow_mut().send(owner, Message::default()) else {
+    let Operation::Pending(next) = block.send(owner, Message::default()) else {
         panic!("expected backpressure")
     };
-    assert!(block.borrow_mut().try_recv().is_some());
+    assert!(block.try_recv().unwrap().is_some());
     next.await?;
     assert_eq!(value("spore_channel_accepted_total", "default"), Some(2.));
     assert_eq!(value("spore_channel_delivered_total", "default"), Some(1.));
@@ -370,6 +371,23 @@ collect=[]
     assert_eq!(value("spore_channel_capacity", "quiet"), None);
 
     tokio::time::timeout(Duration::from_secs(8), run.run(signal)).await??;
+    let Operation::Pending(eof) = meeting.recv(owner) else {
+        panic!("expected pending read")
+    };
+    meeting.close()?;
+    assert_eq!(eof.await, Err(channel::WaitError::Closed));
+    assert_eq!(
+        sample(
+            system,
+            "spore_channel_wait_duration_seconds",
+            &[
+                ("channel", "meeting"),
+                ("operation", "recv"),
+                ("outcome", "closed")
+            ]
+        ),
+        Some(1.)
+    );
     assert_eq!(value("spore_channel_capacity", "frames"), Some(1.));
     assert_eq!(value("spore_channel_queue_depth", "frames"), Some(1.));
     for registry in [system, ops] {

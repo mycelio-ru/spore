@@ -172,6 +172,7 @@ name="probe"
 entrypoint="histogram.js"
 [[channel]]
 id="hold"
+publish = true
 capacity=0
 [[instance]]
 id="probe"
@@ -355,6 +356,7 @@ name="probe"
 entrypoint="ownership.js"
 [[channel]]
 id="hold"
+publish = true
 capacity=0
 [[instance]]
 id="probe"

@@ -8,12 +8,14 @@
 
 Интеграционные тесты этапов 2.5.1.1, 2.5.1.3 и 2.5.1.4 запускаются против отдельного сервера в Docker Compose. Образ сервера — `surrealdb/surrealdb:v4.1.0`, версия SDK — `4.1.0`, включены Cargo features `protocol-ws`, `protocol-http` и `rustls`. Пример использует `ws://127.0.0.1:18000`. Сервер хранит тестовые данные в оперативной памяти.
 
-Выполнить из корня workspace в одной оболочке с доступом к Docker. Для выбора другого локального порта задать `SPORE_DB_TEST_PORT` до запуска обеих команд.
+Выполнить из корня workspace в одной оболочке с доступом к Docker. Для выбора другого локального порта задать `SPORE_DB_TEST_PORT` до запуска контейнера. Тест метрик читает номер порта из окружения даже при выборе стандартного порта.
 
 ```bash
 export SPORE_DB_TEST_PASSWORD="$(openssl rand -hex 32)"
+export SPORE_DB_TEST_PORT="${SPORE_DB_TEST_PORT:-18000}"
 docker compose -f examples/project/database/compose.yaml up -d --wait
 cargo test --locked -p database --test external -- --ignored
+cargo test --locked -p runtime --test entity_metrics database_metrics -- --ignored
 cargo test --locked -p spore --test serve boa_database -- --ignored
 ```
 
@@ -29,11 +31,13 @@ cargo test --locked -p spore --test serve boa_database -- --ignored
 
 `boa_database_reconnect_and_stop` обрывает соединение через локальный TCP-прокси и проверяет повторную подписку, выход по SIGINT и откат незавершённой транзакции. Тест `boa_database_external_contract` запускает `spore serve` с двумя инстансами, двумя именованными базами и временным томом. Он проверяет операции SDK через JS, поиск HNSW, передачу байтов, авторизацию с refresh-токеном, транзакции, live-уведомления и восстановление дампа в отдельной базе. [JS-сценарий](../../../crates/spore/tests/fixtures/database/client.js) · [Каталог вызовов](../../../docs/api.md#database)
 
+[Тест метрик](../../../crates/runtime/tests/entity_metrics.rs) проверяет счётчики запросов и операций при открытии сессий, отмене транзакции, ошибке запроса и остановке инстанса.
+
 Проверку владения буфером и валидации векторов можно запустить отдельно командой `cargo test --locked -p database --lib`. [Миграция VA](../va/asset/migrations/00_init.sql) · [Интеграционные тесты](../../../crates/database/tests/external.rs)
 
 Завершение проверки освобождает порт и удаляет тестовые базы вместе с контейнером.
 
 ```bash
 docker compose -f examples/project/database/compose.yaml down
-unset SPORE_DB_TEST_PASSWORD
+unset SPORE_DB_TEST_PASSWORD SPORE_DB_TEST_PORT
 ```

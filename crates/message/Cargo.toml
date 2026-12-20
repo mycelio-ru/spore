@@ -1,0 +1,12 @@
+[package]
+name = "message"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+image = { path = "../image" }
+
+[dev-dependencies]
+channel = { path = "../channel" }
+tokio.workspace = true

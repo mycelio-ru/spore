@@ -59,6 +59,9 @@ impl Jobs {
         let mut result = promise.into_js_future(ctx)?;
         let mut requests =
             ctx.remove_data::<tokio::sync::mpsc::Receiver<crate::metrics::callback::Request>>();
+        let mut pool_waits = ctx
+            .get_data::<std::sync::Arc<crate::signal_graph::Signals>>()
+            .and_then(|signals| signals.pool_waits());
         let ctx = RefCell::new(ctx);
         let mut pending = FuturesUnordered::new();
         loop {
@@ -66,6 +69,18 @@ impl Jobs {
                 self.ready.clone().run_jobs_async(&ctx).await?;
             } else {
                 self.ready.clone().run_jobs(&mut ctx.borrow_mut())?;
+            }
+            // Native pool allocations are invisible to Boa. Collect unreachable wrappers before sleeping.
+            let holds_blocks = ctx
+                .borrow()
+                .get_data::<crate::bindings::HoldsStreamBlocks>()
+                .is_some();
+            if holds_blocks
+                && pool_waits
+                    .as_mut()
+                    .is_some_and(|rx| *rx.borrow_and_update() != 0)
+            {
+                boa_gc::force_collect();
             }
             for job in self.native.take() {
                 pending.push(job.call(&ctx));
@@ -86,6 +101,9 @@ impl Jobs {
                 Some(job) = pending.next(), if !pending.is_empty() => { job?; },
                 Some(request) = async {match &mut requests {Some(rx)=>rx.recv().await,None=>std::future::pending().await}} => {
                     crate::bindings::collector::respond(request, &mut ctx.borrow_mut());
+                }
+                change = async { pool_waits.as_mut().unwrap().changed().await }, if holds_blocks && pool_waits.is_some() => {
+                    if change.is_err() { pool_waits = None; }
                 }
                 () = self.wake.notified() => {}
             }

@@ -289,9 +289,10 @@ async fn calls_isolated_js_handlers_and_cancels_pending_work() {
         "[system.metrics]\nenabled=true\nlisten='{metrics}'\n[[module]]\nname='routes'\nentrypoint='app.js'\n[[volume]]\nid='files'\npath='.'\nread_only=true\n"
     );
     for id in ["join", "hold", "late"] {
-        config += &format!("[[channel]]\nid='{id}'\ncapacity=1\n");
+        config += &format!("[[channel]]\nid='{id}'\npublish=true\ncapacity=1\n");
     }
-    config += "[[channel]]\nid='calls'\ncapacity=8\n";
+    config += "[[channel]]\nid='calls'\npublish=true\ncapacity=8\n";
+    config += "[[channel]]\nid='private'\ncapacity=1\n";
     config += &declaration("api", addr);
     config += "module='routes'\nmax_in_flight=2\n";
     for (method, path, handler, ms) in [
@@ -361,6 +362,7 @@ async fn calls_isolated_js_handlers_and_cancels_pending_work() {
         ("newline", "", 500),
         ("invalid", "", 500),
         ("empty", "", 204),
+        ("private", "", 403),
     ] {
         let reply = post(mode, raw.as_bytes().to_vec()).await.unwrap();
         assert_eq!(reply.status(), status, "{mode}");

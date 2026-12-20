@@ -1,6 +1,10 @@
 mod database;
 pub mod http;
 mod model;
+mod pipe;
+pub(crate) mod signal;
+pub use ::signal::graph::{AudioConfig, PcmFormat, SignalDeviceConfig};
+pub use ::signal::processor::SignalProcessorConfig;
 pub(crate) use database::parse_endpoint;
 pub use database::{DatabaseAuthEnv, DatabaseConfig, DatabaseMode};
 pub use model::{ModelConfig, ModelEngine, ModelProvider};
@@ -60,7 +64,18 @@ pub struct ConfigFile {
     #[serde(flatten)]
     other: toml::Table,
     instance: Vec<GroupConfig>,
-    channel: Vec<ChannelConfig>,
+    channel: Vec<ChannelDeclaration>,
+    #[serde(rename = "signal-processor")]
+    signal_processors: Vec<SignalProcessorDeclaration>,
+    #[serde(rename = "signal-device")]
+    signal_devices: Vec<SignalDeviceConfig>,
+    #[serde(rename = "audio-input")]
+    audio_inputs: Vec<AudioConfig>,
+    #[serde(rename = "audio-output")]
+    audio_outputs: Vec<AudioConfig>,
+    #[serde(rename = "signal-graph")]
+    signal_graphs: Vec<signal::Declaration>,
+    pipe: Vec<pipe::Declaration>,
     volume: Vec<VolumeConfig>,
     model: Vec<model::ModelDeclaration>,
     database: Option<toml::Value>,
@@ -79,13 +94,45 @@ enum Policy {
 }
 
 #[derive(Deserialize)]
-struct ChannelConfig {
+struct ChannelDeclaration {
+    #[serde(rename = "type")]
+    kind: Option<ChannelType>,
     #[serde(default)]
     metrics: Vec<Binding>,
     id: String,
     capacity: usize,
     #[serde(default)]
     policy: Policy,
+    #[serde(default)]
+    publish: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum ChannelType {
+    Message,
+    Signal,
+    Image,
+    Tensor,
+    Bytes,
+}
+
+impl ChannelType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Message => "message",
+            Self::Signal => "signal",
+            Self::Image => "image",
+            Self::Tensor => "tensor",
+            Self::Bytes => "bytes",
+        }
+    }
+}
+
+pub struct ChannelConfig {
+    pub kind: ChannelType,
+    pub buffer: Buffer,
+    pub publish: bool,
 }
 
 #[derive(Deserialize)]
@@ -101,22 +148,38 @@ struct VolumeConfig {
     read_only: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignalProcessorDeclaration {
+    id: String,
+    path: String,
+    #[serde(default)]
+    params: toml::Table,
+}
+
 pub struct FsVolume {
     pub path: PathBuf,
     pub read_only: bool,
 }
 
 pub struct Config {
+    pub(crate) config_dir: PathBuf,
     pub http_servers: Vec<Arc<http::HttpServer>>,
     pub http_clients: BTreeMap<String, http::HttpClient>,
     pub metrics: Arc<MetricCatalog>,
     pub databases: BTreeMap<String, DatabaseConfig>,
     pub models: BTreeMap<String, ModelConfig>,
     pub volumes: BTreeMap<String, FsVolume>,
+    pub signal_processors: BTreeMap<String, SignalProcessorConfig>,
+    pub signal_devices: BTreeMap<String, SignalDeviceConfig>,
+    pub audio_inputs: BTreeMap<String, AudioConfig>,
+    pub audio_outputs: BTreeMap<String, AudioConfig>,
+    pub(crate) signal_graphs: BTreeMap<String, ::signal::graph::GraphConfig>,
     pub module_dir: PathBuf,
     pub modules: BTreeMap<String, Arc<Module>>,
     pub groups: BTreeMap<String, InstanceGroup>,
-    pub channels: BTreeMap<String, Buffer>,
+    pub channels: BTreeMap<String, ChannelConfig>,
+    pub(crate) pipes: BTreeMap<String, Vec<String>>,
 }
 
 impl ConfigFile {
@@ -193,6 +256,7 @@ impl ConfigFile {
             );
         }
         let mut channels = BTreeMap::new();
+        let mut declared = BTreeMap::new();
         for channel in self.channel {
             let id = channel.id;
             metrics.bind(Entity::Channel, &id, channel.metrics)?;
@@ -203,7 +267,17 @@ impl ConfigFile {
                 })?),
             };
             ensure!(!channels.contains_key(&id), "duplicate channel '{id}'");
-            channels.insert(id, buffer);
+            if let Some(kind) = channel.kind {
+                declared.insert(id.clone(), kind);
+            }
+            channels.insert(
+                id,
+                ChannelConfig {
+                    kind: ChannelType::Message,
+                    buffer,
+                    publish: channel.publish,
+                },
+            );
         }
         let mut volumes = BTreeMap::new();
         for volume in self.volume {
@@ -230,7 +304,50 @@ impl ConfigFile {
                 },
             );
         }
+        let mut signal_processors = BTreeMap::new();
+        for processor in self.signal_processors {
+            let id = processor.id;
+            ensure!(
+                !id.trim().is_empty(),
+                "signal-processor id must be nonempty"
+            );
+            ensure!(
+                !processor.path.trim().is_empty(),
+                "signal-processor '{id}': path must be nonempty"
+            );
+            ensure!(
+                !signal_processors.contains_key(&id),
+                "duplicate signal-processor '{id}'"
+            );
+            signal_processors.insert(
+                id,
+                SignalProcessorConfig {
+                    path: config_dir.join(processor.path),
+                    params: processor.params,
+                },
+            );
+        }
+        let pipes = pipe::resolve(self.pipe, &channels)?;
+        let signal_devices = signal::devices(self.signal_devices)?;
+        let audio_inputs = signal::audio(self.audio_inputs, "audio-input")?;
+        let audio_outputs = signal::audio(self.audio_outputs, "audio-output")?;
+        let signal_graphs = signal::graphs(
+            self.signal_graphs,
+            &signal_devices,
+            &signal_processors,
+            &audio_inputs,
+            &audio_outputs,
+            &channels,
+            &pipes,
+        )?;
+        pipe::resolve_types(&mut channels, &declared, &pipes, &signal_graphs)?;
         Ok(Config {
+            config_dir: config_dir.into(),
+            signal_devices,
+            audio_inputs,
+            audio_outputs,
+            signal_graphs,
+            signal_processors,
             http_servers: http::servers(self.http_servers, &modules, &volumes)?,
             http_clients: http::clients(self.http_clients)?,
             databases: database::resolve(self.database, config_dir, &mut metrics)?,
@@ -240,6 +357,7 @@ impl ConfigFile {
             module_dir,
             modules,
             groups,
+            pipes,
             channels,
         })
     }

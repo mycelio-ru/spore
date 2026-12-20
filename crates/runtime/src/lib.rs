@@ -1,4 +1,6 @@
 mod bindings;
+mod channels;
+pub use channels::{ChannelHandle, ChannelSender};
 pub mod config;
 mod databases;
 mod executor;
@@ -7,18 +9,25 @@ pub mod instance;
 pub mod metrics;
 mod models;
 pub mod module;
+mod pipe;
 pub mod scheduler;
+pub use signal::{graph as signal_graph, processor as signal_processor};
 
 use anyhow::{Context as _, Result};
 use bindings::{ChannelAccess, Registry};
 use channel::Channel;
+
+pub type Message = message::Message<Arc<signal::stream::StreamBlock>>;
+pub type Fields = message::Fields<Arc<signal::stream::StreamBlock>>;
+pub type Field = message::Field<Arc<signal::stream::StreamBlock>>;
 use config::Config;
 use executor::Executor;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use instance::InstanceId;
 use scheduler::{ExitReason, Scheduler};
+use std::collections::BTreeMap;
 use std::time::Instant;
-use std::{cell::RefCell, rc::Rc};
+use std::{rc::Rc, sync::Arc};
 use tokio::sync::watch;
 use tracing::{debug, error, info};
 
@@ -27,28 +36,67 @@ pub type Volumes =
 
 pub struct Runtime {
     config: Config,
-    channels: Registry,
+    channels: BTreeMap<String, ChannelHandle>,
+    published_channels: Registry,
+    stream_slots: signal_graph::Slots,
 }
 
 impl Runtime {
     pub fn new(config: Config) -> Self {
-        let channels = Registry::new(
-            config
-                .channels
-                .iter()
-                .map(|(id, buffer)| {
-                    let metrics = config.metrics.channels.get(id).cloned().unwrap_or_default();
-                    let channel = Channel::with_metrics(*buffer, metrics);
-                    (id.clone(), Rc::new(RefCell::new(channel)))
-                })
-                .collect(),
-        );
-        Self { config, channels }
+        let mut channels = BTreeMap::new();
+        let mut published_channels = BTreeMap::new();
+        let mut slots = BTreeMap::new();
+        let mut incoming = BTreeMap::new();
+        for dst in config.pipes.values().flatten() {
+            *incoming.entry(dst).or_insert(0) += 1;
+        }
+        for (id, settings) in &config.channels {
+            let metrics = config.metrics.channels.get(id).cloned().unwrap_or_default();
+            let source = config.pipes.contains_key(id);
+            if settings.kind == config::ChannelType::Signal {
+                slots.insert(
+                    id.clone(),
+                    signal_graph::Slot::new(settings.buffer, metrics, settings.publish, source),
+                );
+                continue;
+            }
+            let channel = ChannelHandle::new(
+                settings,
+                metrics,
+                source,
+                incoming.get(id).copied().unwrap_or_default(),
+            );
+            if settings.publish {
+                published_channels.insert(id.clone(), channel.clone());
+            }
+            channels.insert(id.clone(), channel);
+        }
+        Self {
+            config,
+            channels,
+            published_channels: Rc::new(published_channels),
+            stream_slots: Arc::new(slots),
+        }
     }
 
-    /// Access a configured channel from a native frame source or consumer.
-    pub fn channel(&self, id: &str) -> Option<Rc<RefCell<Channel<InstanceId>>>> {
-        self.channels.get(id).cloned()
+    /// Ordinary queues are shared with JS instances, HTTP handlers and pipes.
+    pub fn channel_handle(&self, id: &str) -> Option<&ChannelHandle> {
+        self.channels.get(id)
+    }
+
+    /// Access a message channel with an unreserved reader.
+    pub fn channel(&self, id: &str) -> Option<Arc<Channel<InstanceId, crate::Message>>> {
+        self.channels.get(id)?.message()?.reader().cloned()
+    }
+
+    /// Open the current (or first future) stream generation for native observation.
+    pub fn stream_reader(&self, id: &str) -> Option<signal_graph::StreamReader> {
+        let slot = self.stream_slots.get(id)?;
+        (!slot.pipe_source).then(|| slot.open())
+    }
+
+    pub fn channel_sender(&self, id: &str) -> Option<ChannelSender> {
+        self.channels.get(id)?.message().cloned()
     }
 
     pub async fn run(self, stop: watch::Receiver<bool>) -> Result<()> {
@@ -57,6 +105,7 @@ impl Runtime {
 
     pub async fn prepare(self, stop: watch::Receiver<bool>) -> Result<PreparedRuntime> {
         let config = &self.config;
+        let processors = signal_processor::load(&config.signal_processors)?;
         let models = models::load_models(&config.models)?;
         let volumes = config
             .volumes
@@ -84,7 +133,21 @@ impl Runtime {
                 Ok((id.clone(), Rc::new(client)))
             })
             .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+        let signals = Arc::new(signal_graph::Signals::new(
+            signal_graph::Config {
+                config_dir: &config.config_dir,
+                signal_devices: &config.signal_devices,
+                audio_inputs: &config.audio_inputs,
+                audio_outputs: &config.audio_outputs,
+                signal_graphs: &config.signal_graphs,
+                pipes: &config.pipes,
+            },
+            processors.clone(),
+            self.stream_slots.clone(),
+            stop.clone(),
+        )?);
         let resources = bindings::Resources {
+            signals,
             http_clients: Rc::new(http_clients),
             volumes,
             models,
@@ -99,6 +162,7 @@ impl Runtime {
             .clamp(1, tokio::sync::Semaphore::MAX_PERMITS);
         let (dispatcher, requests) = http::Dispatcher::new(capacity);
         Ok(PreparedRuntime {
+            processors,
             runtime: self,
             resources,
             dispatcher,
@@ -108,6 +172,7 @@ impl Runtime {
 }
 
 pub struct PreparedRuntime {
+    processors: BTreeMap<String, signal_processor::SignalProcessor>,
     runtime: Runtime,
     resources: bindings::Resources,
     dispatcher: http::Dispatcher,
@@ -115,6 +180,10 @@ pub struct PreparedRuntime {
 }
 
 impl PreparedRuntime {
+    pub fn signal_processor(&mut self, id: &str) -> Option<&mut signal_processor::SignalProcessor> {
+        self.processors.get_mut(id)
+    }
+
     pub fn volumes(&self) -> Volumes {
         self.resources.volumes.clone()
     }
@@ -125,6 +194,7 @@ impl PreparedRuntime {
 
     pub async fn run(self, mut stop: watch::Receiver<bool>) -> Result<()> {
         let Self {
+            processors: _processors,
             runtime,
             resources,
             dispatcher: _dispatcher,
@@ -133,11 +203,25 @@ impl PreparedRuntime {
         let config = &runtime.config;
         let mut handlers = FuturesUnordered::new();
         let (stop_handlers, handler_signal) = watch::channel(false);
+        let mut pipes = FuturesUnordered::new();
+        for (src, dst) in &config.pipes {
+            if runtime.stream_slots.contains_key(src) {
+                continue;
+            }
+            pipes.push(pipe::run(
+                &runtime.channels[src],
+                dst.iter().map(|id| &runtime.channels[id]),
+                stop.clone(),
+            ));
+        }
         let mut scheduler = Scheduler::new(config, Instant::now());
         let mut active = FuturesUnordered::new();
         let mut failure = None;
+        let mut graphs = resources.signals.active();
         loop {
             if *stop.borrow() {
+                drop(pipes);
+                resources.signals.stop_all().await;
                 stop_handlers.send_replace(true);
                 let stopping = scheduler.shutdown();
                 debug!(?stopping, "Stopping instances");
@@ -154,7 +238,7 @@ impl PreparedRuntime {
                 let stop = stop.clone();
                 let access = ChannelAccess {
                     id: instance.id,
-                    channels: runtime.channels.clone(),
+                    channels: runtime.published_channels.clone(),
                 };
                 let resources = resources.clone();
                 let metrics = config.metrics.instances.get(&group.id);
@@ -188,13 +272,21 @@ impl PreparedRuntime {
             let deadline = scheduler.next_start();
             if active.is_empty()
                 && deadline.is_none()
-                && (config.http_servers.is_empty() || failure.is_some())
+                && ((config.http_servers.is_empty()
+                    && pipes.is_empty()
+                    && graphs.as_ref().is_none_or(|rx| *rx.borrow() == 0))
+                    || failure.is_some())
             {
+                resources.signals.stop_all().await;
                 stop_handlers.send_replace(true);
                 while handlers.next().await.is_some() {}
                 return failure.map_or(Ok(()), Err);
             }
             tokio::select! {
+                changed = async { graphs.as_mut().unwrap().changed().await }, if graphs.is_some() => {
+                    changed.context("signal graph controller disconnected")?;
+                }
+                Some(()) = pipes.next(), if !pipes.is_empty() => {}
                 Some(request) = requests.recv() => {
                     handlers.push(runtime.handle_http(request, &resources, handler_signal.clone()));
                 }

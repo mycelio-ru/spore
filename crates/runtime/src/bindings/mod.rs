@@ -16,7 +16,10 @@ mod console;
 mod image;
 mod instance;
 mod message;
+pub(crate) use message::HoldsStreamBlocks;
+pub(crate) mod audio;
 mod metric;
+pub(crate) mod signal;
 pub(crate) use metric::Pending as PendingMetrics;
 pub(crate) use metric::collector;
 mod model;
@@ -29,6 +32,7 @@ use tokio::sync::watch;
 #[derive(Clone)]
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct Resources {
+    pub signals: std::sync::Arc<crate::signal_graph::Signals>,
     pub volumes: Volumes,
     pub http_clients: http_client::Clients,
     pub models: ModelRegistry,
@@ -44,12 +48,16 @@ pub(crate) fn register(
     resources: Resources,
 ) -> JsResult<()> {
     let Resources {
+        signals,
         volumes,
         http_clients,
         models,
         databases,
         metrics,
     } = resources;
+    ctx.insert_data(signals);
+    signal::register(ctx)?;
+    audio::register(ctx)?;
     ctx.insert_data(metrics);
     collector::install(ctx);
     ctx.insert_data(PendingMetrics::default());

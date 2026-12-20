@@ -33,16 +33,19 @@ entrypoint = "./recorder.js"
 
 [[channel]]
 id = "recorder"
+publish = true
 capacity = 1
 policy = "drop"
 
 [[channel]]
 id = "classifier"
+publish = true
 capacity = 1
 policy = "drop"
 
 [[channel]]
 id = "vehicle"
+publish = true
 capacity = 1
 policy = "drop"
 

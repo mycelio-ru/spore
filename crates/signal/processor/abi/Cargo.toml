@@ -1,0 +1,9 @@
+[package]
+name = "signal-processor-abi"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[example]]
+name = "dsp_probe"
+crate-type = ["cdylib"]

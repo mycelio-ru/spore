@@ -1,0 +1,77 @@
+[logging]
+level = "info"
+
+[[volume]]
+id = "reference"
+path = "."
+read_only = true
+
+[[signal-processor]]
+id = "file"
+path = "libpcm_file.so"
+[signal-processor.params]
+path = "input.f32"
+
+[[signal-processor]]
+id = "tx"
+path = "libnfm_tx.so"
+
+[[signal-processor]]
+id = "recorder"
+path = "libiq_recorder.so"
+[signal-processor.params]
+path = "loopback.sigmf-data"
+
+[[signal-processor]]
+id = "nfm"
+path = "libnfm.so"
+[signal-processor.params]
+freq_hz = 0
+
+[[channel]]
+id = "input"
+capacity = 1
+
+[[channel]]
+id = "baseband"
+capacity = 1
+
+[[pipe]]
+src = "baseband"
+dst = ["record", "decode"]
+
+[[channel]]
+id = "record"
+capacity = 1
+
+[[channel]]
+id = "decode"
+capacity = 1
+
+[[channel]]
+id = "pcm"
+capacity = 1
+publish = true
+
+[[signal-graph]]
+id = "receiver"
+[signal-graph.ports]
+"signal-processor.file.pcm_out" = "input"
+"signal-processor.tx.pcm_in" = "input"
+"signal-processor.tx.iq_out" = "baseband"
+"signal-processor.recorder.iq_in" = "record"
+"signal-processor.nfm.iq_in" = "decode"
+"signal-processor.nfm.audio_out" = "pcm"
+
+[[module]]
+name = "receiver"
+entrypoint = "receiver.js"
+
+[[instance]]
+id = "receiver"
+module = "receiver"
+[[instance.scheduler]]
+min = 1
+max = 1
+[instance.scheduler.restart]
+policy = "never"

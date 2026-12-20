@@ -1,0 +1,16 @@
+[package]
+name = "signal-processor-sdk"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+signal-processor-abi = { path = "../abi" }
+
+[[example]]
+name = "gain"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "level"
+crate-type = ["cdylib"]

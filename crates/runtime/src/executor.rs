@@ -117,12 +117,14 @@ impl Executor {
             () = stopped(shutdown) => None,
             result = action(&mut self) => Some(result),
         };
+        bindings::signal::release_ptt(&mut self.ctx);
         bindings::websocket::finish(&mut self.ctx);
         self.ctx.remove_data::<bindings::ChannelAccess>();
         self.ctx.remove_data::<bindings::collector::Owner>();
         if let Some(pending) = self.ctx.remove_data::<bindings::PendingMetrics>() {
             pending.finish(!matches!(outcome, Some(Err(_))));
         }
+        bindings::audio::finish(&mut self.ctx).await;
         bindings::database::finish(&mut self.ctx).await;
         let abort = !matches!(outcome, Some(Ok(_)));
         let sessions = self
@@ -138,7 +140,13 @@ impl Executor {
             } else {
                 anyhow!(error.into_erased(&mut self.ctx))
             }
-        })?;
+        });
+        let had_blocks = self.ctx.get_data::<bindings::HoldsStreamBlocks>().is_some();
+        drop(self);
+        if had_blocks {
+            boa_gc::force_collect();
+        }
+        let result = result?;
         cleanup?;
         Ok(result)
     }

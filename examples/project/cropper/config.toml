@@ -15,6 +15,7 @@ path = "./output"
 
 [[channel]]
 id = "crops"
+publish = true
 capacity = 5
 policy = "block"
 

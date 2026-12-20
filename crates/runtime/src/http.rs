@@ -99,7 +99,7 @@ impl Runtime {
             stop,
             ChannelAccess {
                 id: InstanceId::next(),
-                channels: self.channels.clone(),
+                channels: self.published_channels.clone(),
             },
             resources.clone(),
         )

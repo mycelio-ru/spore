@@ -1,22 +1,23 @@
+pub(super) mod block;
 use super::{bytes::Bytes, image};
+use crate::{Field, Fields, Message};
 use boa_engine::{
     Context, JsArgs, JsData, JsNativeError, JsResult, JsValue, NativeFunction, class::Class,
     js_string, object::ObjectInitializer, property::Attribute,
 };
 use boa_gc::{Finalize, Trace};
-use channel::{Field, Fields, Message};
 use std::sync::Arc;
 
 #[derive(Trace, Finalize, JsData)]
 struct Builder {
-    // Field storage contains only Rust-owned bytes and images.
+    // Field storage contains only native Rust resources.
     #[unsafe_ignore_trace]
     fields: Arc<Fields>,
 }
 
 #[derive(Trace, Finalize, JsData)]
 struct Envelope {
-    // Field storage contains only Rust-owned bytes and images.
+    // Field storage contains only native Rust resources.
     #[unsafe_ignore_trace]
     fields: Arc<Fields>,
 }
@@ -41,6 +42,7 @@ fn get_field(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     match message.fields.get(&name) {
         None => Ok(JsValue::undefined()),
         Some(Field::Bytes(bytes)) => Ok(Bytes::from_data(Bytes(bytes.clone()), ctx)?.into()),
+        Some(Field::Block(block)) => Ok(block::wrap(block.clone(), ctx)),
         Some(Field::Image(frame)) => image::wrap(frame.clone(), ctx),
     }
 }
@@ -50,10 +52,15 @@ fn set_field(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsVa
     let value = args.get_or_undefined(1);
     let field = if let Some(frame) = image::snapshot(value) {
         Field::Image(frame)
+    } else if let Some(block) = block::snapshot(value) {
+        Field::Block(block)
     } else {
         Field::Bytes(
             Bytes::from_value(value)
-                .map_err(|_| JsNativeError::typ().with_message("expected a Bytes or Image field"))?
+                .map_err(|_| {
+                    JsNativeError::typ()
+                        .with_message("expected a Bytes, Image or stream block field")
+                })?
                 .0
                 .clone(),
         )
@@ -78,7 +85,16 @@ pub(super) fn snapshot(value: &JsValue) -> JsResult<Message> {
     Ok(envelope.fields.clone())
 }
 
+pub(crate) struct HoldsStreamBlocks;
+
 pub(super) fn received(fields: Message, ctx: &mut Context) -> JsValue {
+    if ctx.get_data::<HoldsStreamBlocks>().is_none()
+        && fields
+            .values()
+            .any(|field| matches!(field, Field::Block(_)))
+    {
+        ctx.insert_data(HoldsStreamBlocks);
+    }
     ObjectInitializer::with_native_data(Envelope { fields }, ctx)
         .function(
             NativeFunction::from_fn_ptr(get_field),

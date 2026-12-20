@@ -348,6 +348,7 @@ listen="{addr}"
 collect_timeout_ms=250
 [[channel]]
 id="hold"
+publish = true
 capacity=0
 [[module]]
 name="probe"

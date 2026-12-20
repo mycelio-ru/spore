@@ -34,7 +34,8 @@ pub struct Instance {
 }
 
 impl InstanceId {
-    pub(crate) fn next() -> Self {
+    /// Allocates a unique ID for a running instance or a native channel worker.
+    pub fn next() -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let id = NEXT_ID
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))

@@ -1,0 +1,36 @@
+[package]
+name = "nfm"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+signal-processor-sdk = { path = "../signal/processor/sdk" }
+num-complex.workspace = true
+yagi.workspace = true
+
+[features]
+gnuradio = ["dep:cc"]
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+
+[[example]]
+name = "nfm_gnuradio"
+crate-type = ["cdylib"]
+required-features = ["gnuradio"]
+
+[[example]]
+name = "nfm_tx"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "pcm_file"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "iq_recorder"
+crate-type = ["cdylib"]

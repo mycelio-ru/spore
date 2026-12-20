@@ -28,4 +28,5 @@ module = "writer"
 
 [[channel]]
 id = "sync"
+publish = true
 capacity = 0

@@ -6,6 +6,7 @@ module_dir = "./src"
 
 [[channel]]
 id = "frames"
+publish = true
 capacity = 1
 policy = "block"
 

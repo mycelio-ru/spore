@@ -80,6 +80,47 @@ async fn instances_exchange_messages_and_apply_backpressure() {
     assert_eq!(log.matches("Instance completed").count(), 2, "{log}");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn pipe_routes_all_branches_and_sigint_interrupts_backpressure() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spore"))
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"))
+        .args(["serve", "--config", "channel/pipe.toml"])
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if line.contains("pipe waiting on full baz") {
+                return;
+            }
+        }
+        panic!("pipe probe exited before confirming delivery");
+    })
+    .await
+    .unwrap();
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &child.id().unwrap().to_string()])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+}
+
 #[tokio::test]
 async fn restart_keeps_buffered_messages_and_removes_old_waiters() {
     let output = serve("channel/restart.toml").await;
@@ -464,6 +505,7 @@ namespace="spore_tests"
 database="{name}_other"
 [[channel]]
 id="ready"
+publish = true
 capacity=1
 [[module]]
 name="peer"
@@ -689,4 +731,38 @@ restart = {{ policy = "never" }}
         .await
         .unwrap()
         .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn signal_graph_delivers_final_pcm_and_exits_after_eof() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cc = std::process::Command::new("cc")
+        .args(["-std=c11", "-shared", "-fPIC", "-I"])
+        .arg(root.join("../signal/processor/abi/include"))
+        .arg(root.join("../runtime/tests/fixtures/dsp/generator.c"))
+        .arg("-o")
+        .arg(dir.path().join("generator.so"))
+        .output()
+        .unwrap();
+    assert!(
+        cc.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    for name in ["config.toml", "receiver.js"] {
+        std::fs::copy(
+            root.join("tests/fixtures/signal-graph").join(name),
+            dir.path().join(name),
+        )
+        .unwrap();
+    }
+    let output = serve(dir.path().join("config.toml").to_str().unwrap()).await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("received PCM 0.25"));
 }

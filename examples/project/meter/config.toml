@@ -1,0 +1,47 @@
+[logging]
+level = "info"
+
+[[audio-input]]
+id = "mic"
+device = "default"
+format = "F32"
+sample_rate_hz = 48_000
+channels = 1
+
+[[signal-processor]]
+id = "level"
+path = "../../../target/debug/examples/liblevel.so"
+
+[[channel]]
+id = "microphone_pcm"
+capacity = 4
+policy = "block"
+
+[[channel]]
+id = "levels"
+capacity = 1
+policy = "drop"
+publish = true
+
+[[signal-graph]]
+id = "meter"
+
+[signal-graph.ports]
+"audio-input.mic.pcm_out" = "microphone_pcm"
+"signal-processor.level.pcm_in" = "microphone_pcm"
+"signal-processor.level.rms_out" = "levels"
+
+[[module]]
+name = "meter"
+entrypoint = "meter.js"
+
+[[instance]]
+id = "meter"
+module = "meter"
+
+[[instance.scheduler]]
+min = 1
+max = 1
+
+[instance.scheduler.restart]
+policy = "never"

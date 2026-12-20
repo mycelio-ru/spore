@@ -109,11 +109,12 @@ async fn boa_timeout_wakes_a_pending_module() {
 
 #[tokio::test]
 async fn named_fields_survive_three_instances_without_copying() -> anyhow::Result<()> {
+    use crate::Field;
     use crate::{
         bindings::{ChannelAccess, Registry},
         module::Module as AppModule,
     };
-    use channel::{Buffer, Channel, Field, Operation};
+    use channel::{Buffer, Channel, Operation};
     use std::sync::Arc;
     let group = InstanceGroup {
         id: "worker".into(),
@@ -131,7 +132,11 @@ async fn named_fields_survive_three_instances_without_copying() -> anyhow::Resul
             .map(|name| {
                 (
                     name.to_owned(),
-                    Rc::new(RefCell::new(Channel::new(Buffer::Block(1)))),
+                    crate::ChannelHandle::Message(crate::ChannelSender {
+                        channel: Arc::new(Channel::new(Buffer::Block(1))),
+                        pipe_source: false,
+                        incoming: None,
+                    }),
                 )
             })
             .collect(),
@@ -140,11 +145,11 @@ async fn named_fields_survive_three_instances_without_copying() -> anyhow::Resul
     let frame = Arc::new(image::Image::from_rgb8(1, 1, vec![1, 2, 3])?);
     let pixels = Arc::downgrade(&frame);
     assert!(matches!(
-        channels["input"].borrow_mut().send(
+        channels["input"].message().unwrap().send(
             host,
-            Arc::new(channel::Fields::from([(
+            Arc::new(crate::Fields::from([(
                 "frame".encode_utf16().collect(),
-                channel::Field::Image(frame)
+                crate::Field::Image(frame)
             )]))
         ),
         Operation::Ready(())
@@ -179,8 +184,11 @@ async fn named_fields_survive_three_instances_without_copying() -> anyhow::Resul
         boa_gc::force_collect();
         if i < 2 {
             let packet = channels["output"]
-                .borrow_mut()
+                .message()
+                .unwrap()
+                .channel
                 .try_recv()
+                .unwrap()
                 .expect("stage output");
             let fields = &packet;
             let Some(Field::Image(image)) = fields.get(&"frame".encode_utf16().collect::<Vec<_>>())
@@ -196,7 +204,7 @@ async fn named_fields_survive_three_instances_without_copying() -> anyhow::Resul
             let first = metadata.get_or_insert_with(|| Arc::downgrade(bytes));
             assert_eq!(first.as_ptr(), Arc::as_ptr(bytes));
             assert!(matches!(
-                channels["input"].borrow_mut().send(host, packet),
+                channels["input"].message().unwrap().send(host, packet),
                 Operation::Ready(())
             ));
         }

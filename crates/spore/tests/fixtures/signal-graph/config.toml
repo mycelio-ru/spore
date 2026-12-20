@@ -1,0 +1,41 @@
+[logging]
+level = "info"
+
+[[signal-processor]]
+id = "source"
+path = "generator.so"
+
+[[channel]]
+id = "pcm"
+capacity = 1
+
+[[channel]]
+id = "monitor"
+capacity = 1
+policy = "drop"
+publish = true
+
+[[pipe]]
+src = "pcm"
+dst = ["monitor"]
+
+[[signal-graph]]
+id = "receiver"
+
+[signal-graph.ports]
+"signal-processor.source.pcm" = "pcm"
+
+[[module]]
+name = "receiver"
+entrypoint = "receiver.js"
+
+[[instance]]
+id = "receiver"
+module = "receiver"
+
+[[instance.scheduler]]
+min = 1
+max = 1
+
+[instance.scheduler.restart]
+policy = "never"

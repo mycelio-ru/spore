@@ -22,8 +22,10 @@ module = "pong"
 
 [[channel]]
 id = "requests"
+publish = true
 capacity = 0
 
 [[channel]]
 id = "replies"
+publish = true
 capacity = 0

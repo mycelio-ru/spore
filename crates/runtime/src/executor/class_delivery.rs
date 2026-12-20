@@ -6,7 +6,7 @@ use crate::{
 };
 use channel::{Buffer, Channel, Operation};
 use image::Image;
-use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 fn root() -> &'static Path {
@@ -55,7 +55,11 @@ async fn exchange(receiver: &str) -> anyhow::Result<()> {
             .map(|(name, capacity)| {
                 (
                     name.into(),
-                    Rc::new(RefCell::new(Channel::new(Buffer::Block(capacity)))),
+                    crate::ChannelHandle::Message(crate::ChannelSender {
+                        channel: Arc::new(Channel::new(Buffer::Block(capacity))),
+                        pipe_source: false,
+                        incoming: None,
+                    }),
                 )
             })
             .collect(),
@@ -63,11 +67,11 @@ async fn exchange(receiver: &str) -> anyhow::Result<()> {
     let frame = Arc::new(Image::from_rgb8(2, 1, vec![1, 2, 3, 4, 5, 6])?);
     let original = Arc::downgrade(&frame);
     assert!(matches!(
-        channels["input"].borrow_mut().send(
+        channels["input"].message().unwrap().send(
             host,
-            Arc::new(channel::Fields::from([(
+            Arc::new(crate::Fields::from([(
                 "frame".encode_utf16().collect(),
-                channel::Field::Image(frame)
+                crate::Field::Image(frame)
             )]))
         ),
         Operation::Ready(())
@@ -80,10 +84,15 @@ async fn exchange(receiver: &str) -> anyhow::Result<()> {
         instance(&receiver, channels.clone(), signal)?.run().await
     })
     .await??;
-    let output = channels["output"].borrow_mut().try_recv();
+    let output = channels["output"]
+        .message()
+        .unwrap()
+        .channel
+        .try_recv()
+        .unwrap();
     if receiver.id == "receiver" {
         let packet = output.unwrap();
-        let Some(channel::Field::Image(output)) =
+        let Some(crate::Field::Image(output)) =
             packet.get(&"frame".encode_utf16().collect::<Vec<_>>())
         else {
             panic!("missing nested image")

@@ -1,0 +1,31 @@
+{
+  "global": {
+    "core:version": "1.2.6",
+    "core:datatype": "ci8",
+    "core:sample_rate": 192000,
+    "core:description": "Synthetic 1 kHz NFM tone at +12.5 kHz and an unmodulated carrier at +60.5 kHz."
+  },
+  "captures": [
+    {
+      "core:sample_start": 0,
+      "core:frequency": 433500000
+    }
+  ],
+  "annotations": [
+    {
+      "core:sample_start": 0,
+      "core:sample_count": 9600,
+      "core:label": "strong"
+    },
+    {
+      "core:sample_start": 9600,
+      "core:sample_count": 9600,
+      "core:label": "weak-1"
+    },
+    {
+      "core:sample_start": 19200,
+      "core:sample_count": 9600,
+      "core:label": "weak-2"
+    }
+  ]
+}

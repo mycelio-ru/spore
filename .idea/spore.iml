@@ -28,6 +28,17 @@
       <sourceFolder url="file://$MODULE_DIR$/crates/database/tests" isTestSource="true" />
       <sourceFolder url="file://$MODULE_DIR$/crates/spore-http/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/spore-http/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/audio/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/message/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/message/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/native-api/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/nfm/examples" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/nfm/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/signal/processor/abi/examples" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/signal/processor/abi/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/signal/processor/sdk/examples" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/signal/processor/sdk/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/signal/src" isTestSource="false" />
       <excludeFolder url="file://$MODULE_DIR$/target" />
     </content>
     <orderEntry type="inheritedJdk" />

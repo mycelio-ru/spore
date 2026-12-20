@@ -19,17 +19,21 @@ module = "writer"
 
 [[channel]]
 id = "direct"
+publish = true
 capacity = 0
 
 [[channel]]
 id = "control"
+publish = true
 capacity = 0
 
 [[channel]]
 id = "buffer"
+publish = true
 capacity = 1
 
 [[channel]]
 id = "latest"
+publish = true
 capacity = 1
 policy = "drop"

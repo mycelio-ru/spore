@@ -15,12 +15,15 @@ restart = { policy = "on_failure", delay_ms = 0, max_retries = 1 }
 
 [[channel]]
 id = "started"
+publish = true
 capacity = 1
 
 [[channel]]
 id = "reader"
+publish = true
 capacity = 0
 
 [[channel]]
 id = "writer"
+publish = true
 capacity = 0

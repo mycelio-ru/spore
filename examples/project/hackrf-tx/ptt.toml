@@ -1,0 +1,54 @@
+[logging]
+level = "info"
+
+[[signal-device]]
+id = "hackrf"
+backend = "soapy"
+[signal-device.options]
+driver = "hackrf"
+serial = "@SERIAL@"
+
+[[signal-device]]
+id = "recording"
+backend = "sigmf"
+[signal-device.options]
+path = "voice.sigmf-meta"
+zero_code = 0.0
+full_scale = 128.0
+
+[[channel]]
+id = "rx_iq"
+capacity = 1
+publish = true
+
+[[channel]]
+id = "tx_iq"
+capacity = 4
+policy = "block"
+
+[[signal-graph]]
+id = "receiver"
+[signal-graph.ports]
+"signal-device.hackrf.iq_out" = "rx_iq"
+
+[[signal-graph]]
+id = "transmitter"
+[signal-graph.ports]
+"signal-device.recording.iq_out" = "tx_iq"
+"signal-device.hackrf.iq_in" = "tx_iq"
+
+[[module]]
+name = "bench"
+entrypoint = "ptt.js"
+[[instance]]
+id = "bench"
+module = "bench"
+[[instance.scheduler]]
+min = 1
+max = 1
+[instance.scheduler.restart]
+policy = "never"
+
+[[instance.vars]]
+rx_hz = 445_975_000
+tx_hz = "@TX_HZ@"

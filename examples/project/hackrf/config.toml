@@ -1,0 +1,69 @@
+[logging]
+level = "info"
+
+[[signal-device]]
+id = "hackrf"
+backend = "soapy"
+
+[signal-device.options]
+driver = "hackrf"
+
+[[signal-processor]]
+id = "nfm_rx"
+path = "../../../target/release/libnfm.so"
+
+[signal-processor.params]
+freq_hz = 433_512_500
+
+[[audio-output]]
+id = "speaker"
+device = "default"
+
+[[channel]]
+id = "rx_iq"
+capacity = 4
+policy = "drop"
+
+[[channel]]
+id = "rx_pcm"
+capacity = 4
+policy = "drop"
+
+[[channel]]
+id = "speaker_pcm"
+capacity = 4
+policy = "drop"
+
+[[channel]]
+id = "monitor_pcm"
+capacity = 1
+policy = "drop"
+publish = true
+
+[[pipe]]
+src = "rx_pcm"
+dst = ["speaker_pcm", "monitor_pcm"]
+
+[[signal-graph]]
+id = "receiver"
+
+[signal-graph.ports]
+"signal-device.hackrf.iq_out" = "rx_iq"
+"signal-processor.nfm_rx.iq_in" = "rx_iq"
+"signal-processor.nfm_rx.audio_out" = "rx_pcm"
+"audio-output.speaker.pcm_in" = "speaker_pcm"
+
+[[module]]
+name = "receiver"
+entrypoint = "receiver.js"
+
+[[instance]]
+id = "receiver"
+module = "receiver"
+
+[[instance.scheduler]]
+min = 1
+max = 1
+
+[instance.scheduler.restart]
+policy = "never"

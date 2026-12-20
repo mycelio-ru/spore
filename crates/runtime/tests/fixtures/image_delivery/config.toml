@@ -24,20 +24,25 @@ input = "late"
 
 [[channel]]
 id = "input"
-capacity = 1
+publish = true
+capacity = 0
 
 [[channel]]
 id = "early"
+publish = true
 capacity = 0
 
 [[channel]]
 id = "late"
+publish = true
 capacity = 0
 
 [[channel]]
 id = "result"
+publish = true
 capacity = 0
 
 [[channel]]
 id = "release"
+publish = true
 capacity = 0

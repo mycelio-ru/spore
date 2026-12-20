@@ -31,6 +31,10 @@ export function respond(r) {
         case "file": return {body: Volume.get("files").get("payload.bin")};
         case "missing": return {body: Volume.get("files").get("missing.bin")};
         case "empty": return {status: 204, body:"discarded"};
+        case "private":
+            try { Channel.get("private"); }
+            catch (e) { if (e instanceof ReferenceError) return {status: 403}; throw e; }
+            return {};
         case "length": return {headers: {"Content-Length":"123"}};
         case "duplicate": return {headers: {"X-Test":"a", "x-test":"b"}};
         case "newline": return {headers: {"X-Test":"a\rb"}};

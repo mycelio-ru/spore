@@ -1,0 +1,52 @@
+[logging]
+level = "info"
+
+[[signal-device]]
+id = "recording"
+backend = "sigmf"
+
+[signal-device.options]
+path = "../../../crates/nfm/fixtures/tone.sigmf-meta"
+zero_code = 0.0
+full_scale = 128.0
+
+[[signal-processor]]
+id = "nfm"
+path = "../../../target/debug/libnfm.so"
+
+[signal-processor.params]
+freq_hz = 433_512_500
+
+[[channel]]
+id = "iq"
+capacity = 1
+policy = "block"
+
+[[channel]]
+id = "pcm"
+capacity = 1
+policy = "block"
+publish = true
+
+[[signal-graph]]
+id = "receiver"
+
+[signal-graph.ports]
+"signal-device.recording.iq_out" = "iq"
+"signal-processor.nfm.iq_in" = "iq"
+"signal-processor.nfm.audio_out" = "pcm"
+
+[[module]]
+name = "receiver"
+entrypoint = "receiver.js"
+
+[[instance]]
+id = "receiver"
+module = "receiver"
+
+[[instance.scheduler]]
+min = 1
+max = 1
+
+[instance.scheduler.restart]
+policy = "never"

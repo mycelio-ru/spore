@@ -15,6 +15,7 @@ path = "./asset/yolo26n.onnx"
 
 [[channel]]
 id = "frames"
+publish = true
 capacity = 1
 policy = "drop"
 

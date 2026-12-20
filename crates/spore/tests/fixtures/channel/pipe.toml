@@ -1,0 +1,30 @@
+[logging]
+level = "info"
+
+[[module]]
+name = "probe"
+entrypoint = "pipe.js"
+
+[[instance]]
+id = "probe"
+module = "probe"
+
+[[channel]]
+id = "foo"
+publish = true
+capacity = 0
+
+[[channel]]
+id = "bar"
+publish = true
+capacity = 1
+policy = "drop"
+
+[[channel]]
+id = "baz"
+publish = true
+capacity = 1
+
+[[pipe]]
+src = "foo"
+dst = ["bar", "baz"]

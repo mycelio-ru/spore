@@ -1,0 +1,93 @@
+[logging]
+level = "info"
+
+[[volume]]
+id = "scratch"
+path = "."
+read_only = false
+
+[[signal-device]]
+id = "radio"
+backend = "soapy"
+[signal-device.options]
+driver = "@DRIVER@"
+serial = "@SERIAL@"
+
+[[signal-processor]]
+id = "nfm"
+path = "libnfm.so"
+[signal-processor.params]
+freq_hz = 445_949_200
+
+[[signal-processor]]
+id = "reply"
+path = "libpcm_file.so"
+[signal-processor.params]
+path = "reply.f32"
+
+[[signal-processor]]
+id = "modulator"
+path = "libnfm_tx.so"
+
+[[channel]]
+id = "rx_iq"
+capacity = 8
+policy = "block"
+
+[[channel]]
+id = "audio"
+capacity = 4
+policy = "block"
+publish = true
+
+[[channel]]
+id = "carrier"
+capacity = 4
+policy = "block"
+publish = true
+
+[[channel]]
+id = "reply_pcm"
+capacity = 2
+policy = "block"
+
+[[channel]]
+id = "tx_iq"
+capacity = 8
+policy = "block"
+
+[[signal-graph]]
+id = "receiver"
+[signal-graph.ports]
+"signal-device.radio.iq_out" = "rx_iq"
+"signal-processor.nfm.iq_in" = "rx_iq"
+"signal-processor.nfm.audio_out" = "audio"
+"signal-processor.nfm.carrier_out" = "carrier"
+
+[[signal-graph]]
+id = "transmitter"
+[signal-graph.ports]
+"signal-processor.reply.pcm_out" = "reply_pcm"
+"signal-processor.modulator.pcm_in" = "reply_pcm"
+"signal-processor.modulator.iq_out" = "tx_iq"
+"signal-device.radio.iq_in" = "tx_iq"
+
+[[module]]
+name = "echo"
+entrypoint = "echo.js"
+
+[[instance]]
+id = "echo"
+module = "echo"
+[[instance.scheduler]]
+min = 1
+max = 1
+[instance.scheduler.restart]
+policy = "never"
+
+[[instance.vars]]
+rx_center_hz = 445_875_000
+tx_hz = 445_949_200
+squelch_db = -54
+max_seconds = 10
+speech = "@SPEECH@"
