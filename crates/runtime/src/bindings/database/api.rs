@@ -80,6 +80,7 @@ impl Class for Endpoint {
                                     .map(|e| (e.scope.clone(), e.prefix.clone(), e.headers.clone()))
                             })
                             .ok_or_else(|| invalid("expected database API"))?;
+                        scope.require(c, "manage")?;
                         let (verb, a) = if name == "invoke" {
                             (string(a.get_or_undefined(0))?.to_ascii_lowercase(), &a[1..])
                         } else {

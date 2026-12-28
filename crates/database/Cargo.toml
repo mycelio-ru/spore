@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 bytes = "1.9"
+fastrand.workspace = true
 surrealdb = { version = "=4.1.0", default-features = false, features = ["protocol-ws", "protocol-http", "rustls"] }
 tensor = { path = "../tensor" }
 thiserror.workspace = true

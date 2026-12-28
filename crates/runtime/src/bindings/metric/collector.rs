@@ -122,7 +122,7 @@ impl Reader {
                 }])
             } else {
                 let families = dto::parse(&value, ctx)?;
-                dto::validate(&families, &self.callback.descriptors)?;
+                dto::validate(&families, &self.callback.descriptors, ctx)?;
                 Ok(families)
             }
         })();
@@ -149,7 +149,7 @@ pub(crate) fn respond(request: Request, ctx: &mut Context) {
 }
 
 fn define(pulling: bool, this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let registry = registry(this)?;
+    let (id, registry) = registry(this, "write", ctx)?;
     let (descs, function) = if pulling {
         let name = string(args.get_or_undefined(0))?;
         let opts = options_object(args.get_or_undefined(1))?;
@@ -165,7 +165,9 @@ fn define(pulling: bool, this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
     } else {
         let opts = options_object(args.get_or_undefined(0))?;
         let mut descs = Vec::new();
+        let mut batch = Batch::default();
         for v in array(&opts.get(js_string!("descriptors"), ctx)?, ctx)? {
+            batch.step(ctx)?;
             let o = options_object(&v)?;
             let name = string(&o.get(js_string!("name"), ctx)?)?;
             descs.push(dto::descriptor(&o, name, ctx)?);
@@ -181,6 +183,7 @@ fn define(pulling: bool, this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
         function,
         pulling,
     };
+    require(id.as_deref(), "write", ctx)?;
     attach(&registry, data.clone(), ctx)?;
     Ok(ObjectInitializer::with_native_data(data, ctx)
         .function(
@@ -219,7 +222,10 @@ pub(super) fn recursive(registry: &MetricRegistry, ctx: &Context) -> bool {
 }
 
 pub(super) fn gather(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let registry = registry(this)?;
+    let (id, registry) = match registry(this, "read", ctx) {
+        Ok(pair) => pair,
+        Err(e) => return Ok(JsPromise::reject(e, ctx)?.into()),
+    };
     if recursive(&registry, ctx) {
         return Ok(JsPromise::reject(invalid("recursive metric collection"), ctx)?.into());
     }
@@ -230,7 +236,10 @@ pub(super) fn gather(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResu
                 .complete(duration)
                 .await
                 .map_err(|e| error("gather", e))?;
-            snapshot::families(f, &mut ctx.borrow_mut())
+            let mut ctx = ctx.borrow_mut();
+            let families = snapshot::families(f, &mut ctx)?;
+            require(id.as_deref(), "read", &mut ctx)?;
+            Ok(families)
         },
         ctx,
     )
@@ -240,13 +249,13 @@ pub(super) fn gather(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResu
 #[cfg(feature = "metrics-push")]
 pub(super) fn selection(values: &JsValue, ctx: &mut Context) -> JsResult<Vec<JsValue>> {
     let values = array(values, ctx)?;
-    let active = owner(ctx).active.borrow();
     for value in &values {
         if let Some(r) = reader(value) {
-            if active.contains(&r.callback.id) {
+            if owner(ctx).active.borrow().contains(&r.callback.id) {
                 return Err(invalid("recursive metric collection"));
             }
         } else {
+            handle::check_transfer(value, None, ctx)?;
             handle::family(value)?;
         }
     }
@@ -275,13 +284,20 @@ pub(super) fn selected(
         }
         Ok(())
     };
-    for value in values {
+    for (index, value) in values.iter().enumerate() {
+        if index != 0 {
+            fiber::pause(ctx)?;
+            if Instant::now() >= deadline {
+                return Err(error("collectors", "collection timed out"));
+            }
+        }
         let batch = if let Some(r) = reader(value) {
             for d in &r.callback.descriptors {
                 check(d)?;
             }
             r.invoke(ctx)?
         } else {
+            handle::check_transfer(value, None, ctx)?;
             let f = handle::family(value)?;
             check(&f.0.desc)?;
             vec![f.0.snapshot()]
@@ -333,11 +349,11 @@ pub(super) fn methods(class: &mut ClassBuilder<'_>) {
         2,
         NativeFunction::from_fn_ptr(|_, a, ctx| {
             let fmt = format(a.get_or_undefined(1))?;
-            let f = dto::parse(a.get_or_undefined(0), ctx)?
-                .into_iter()
-                .map(Snapshot::into_proto)
-                .collect();
-            let bytes = fmt.encode(f).map_err(|e| error("encode", e))?;
+            let families = dto::parse(a.get_or_undefined(0), ctx)?;
+            let bytes = fiber::blocking(ctx, move || {
+                fmt.encode(families.into_iter().map(Snapshot::into_proto).collect())
+            })?
+            .map_err(|e| error("encode", e))?;
             if fmt == Format::Text {
                 Ok(js_string!(String::from_utf8(bytes).map_err(|e| error("encode", e))?).into())
             } else {
@@ -349,7 +365,7 @@ pub(super) fn methods(class: &mut ClassBuilder<'_>) {
 
 #[cfg(all(feature = "process", target_os = "linux"))]
 fn process(this: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let registry = registry(this)?;
+    let (id, registry) = registry(this, "write", ctx)?;
     let mut pid = std::process::id() as i32;
     let mut namespace = String::new();
     if !a.get_or_undefined(0).is_undefined() {

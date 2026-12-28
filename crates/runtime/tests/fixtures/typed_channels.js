@@ -16,7 +16,8 @@ for (const [kind, value, verify] of [
     ["image", image, v => v.toTensor().toTypedArray().join() === "1,2,3"]
 ]) {
     const open = name => Channel.get(kind + "_" + name);
-    const closed = (name, op) => e => e instanceof ChannelClosedError && e instanceof Error &&
+    const closed = (name, op) => e => e instanceof ChannelClosedError && e instanceof SporeError && e instanceof Error &&
+        e.code === "CHANNEL_CLOSED" && e.source === "channel" && e.details.channelId === e.channelId &&
         e.channelId === kind + "_" + name && e.channelType === kind && e.operation === op &&
         e.generation === undefined && e.name === "ChannelClosedError" && e.message.includes(e.channelId);
     const rejected = async (p,test) => check(await p.then(() => false,test),kind + " wrong rejection");

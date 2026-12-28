@@ -181,6 +181,27 @@ impl MetricCatalog {
             }
             Entity::Instance => {
                 let metrics = InstanceMetrics {
+                    hooks: group("hooks", "group")
+                        .map(|t| -> Result<_> {
+                            Ok(HookMetrics {
+                                duration: t.register(HistogramVec::new(
+                                    t.opts(
+                                        "spore_instance_hook_duration_seconds",
+                                        "Instance hook calls including JS setup and cleanup.",
+                                    )
+                                    .into(),
+                                    &["hook", "result"],
+                                )?)?,
+                                dropped: t.register(IntCounterVec::new(
+                                    t.opts(
+                                        "spore_instance_hook_dropped_total",
+                                        "Notifications skipped due to queue overflow.",
+                                    ),
+                                    &["hook"],
+                                )?)?,
+                            })
+                        })
+                        .transpose()?,
                     lifecycle: group("lifecycle", "group")
                         .map(|t| -> Result<_> {
                             Ok(Lifecycle {
@@ -338,8 +359,39 @@ impl MetricCatalog {
                         t.register(Histogram::with_opts(opts.into())?)
                     })
                     .transpose()?;
-                self.modules
-                    .insert(id.to_owned(), ModuleMetrics { parse, timing });
+                let contexts = group("contexts", "module")
+                    .map(|t| -> Result<_> {
+                        Ok(ContextMetrics {
+                            active: t.register(IntGauge::with_opts(t.opts(
+                                "spore_js_contexts_active",
+                                "JS contexts being prepared or running.",
+                            ))?)?,
+                            creation: t.register(Histogram::with_opts(
+                                t.opts(
+                                    "spore_js_context_creation_duration_seconds",
+                                    "JS context and binding setup duration in seconds.",
+                                )
+                                .into(),
+                            )?)?,
+                            lifetime: t.register(HistogramVec::new(
+                                t.opts(
+                                    "spore_js_context_lifetime_seconds",
+                                    "JS context lifetime through cleanup, by outcome.",
+                                )
+                                .into(),
+                                &["result"],
+                            )?)?,
+                        })
+                    })
+                    .transpose()?;
+                self.modules.insert(
+                    id.to_owned(),
+                    ModuleMetrics {
+                        parse,
+                        timing,
+                        contexts,
+                    },
+                );
             }
             // Model metrics also require the configured provider, supplied by bind_model.
             Entity::Model => {}
@@ -352,6 +404,41 @@ impl MetricCatalog {
 pub(crate) struct ModuleMetrics {
     pub(crate) parse: Option<IntCounterVec>,
     pub(crate) timing: Option<Histogram>,
+    pub(crate) contexts: Option<ContextMetrics>,
+}
+
+pub(crate) struct ContextMetrics {
+    active: IntGauge,
+    pub(crate) creation: Histogram,
+    lifetime: HistogramVec,
+}
+
+impl ContextMetrics {
+    pub(crate) fn start(&self) -> ContextRun {
+        self.active.inc();
+        ContextRun {
+            active: self.active.clone(),
+            lifetime: self.lifetime.clone(),
+            started: Instant::now(),
+            result: "error",
+        }
+    }
+}
+
+pub(crate) struct ContextRun {
+    active: IntGauge,
+    lifetime: HistogramVec,
+    started: Instant,
+    pub(crate) result: &'static str,
+}
+
+impl Drop for ContextRun {
+    fn drop(&mut self) {
+        self.active.dec();
+        self.lifetime
+            .with_label_values(&[self.result])
+            .observe(self.started.elapsed().as_secs_f64());
+    }
 }
 
 pub(crate) struct ModelMetrics {
@@ -382,8 +469,14 @@ impl ModelMetrics {
     }
 }
 
+pub(crate) struct HookMetrics {
+    pub duration: HistogramVec,
+    pub dropped: IntCounterVec,
+}
+
 #[derive(Default)]
 pub(crate) struct InstanceMetrics {
+    pub hooks: Option<HookMetrics>,
     lifecycle: Option<Lifecycle>,
     restarts: Option<IntCounter>,
     duration: Option<Histogram>,

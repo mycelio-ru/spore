@@ -67,6 +67,26 @@ fn invalid(source: &str, expected: &[&str]) {
 }
 
 #[test]
+fn route_clients_cannot_be_empty_invalid_or_ambiguous() {
+    let ws = "[[http-server.websocket]]\npath='/items'\nhandler='session'\n";
+    for route in [ENDPOINT, ws] {
+        let source =
+            format!("[[principal]]\nid='reader'\n{MODULE}{SERVER}module='app'\n{route}clients=");
+        for (clients, error) in [
+            ("[]", "requires clients"),
+            ("[{principal='missing',token='test'}]", "unknown principal"),
+            ("[{principal='reader',token=''}]", "invalid or duplicate"),
+            (
+                "[{principal='reader',token='same'},{principal='reader',token='same'}]",
+                "invalid or duplicate",
+            ),
+        ] {
+            invalid(&format!("{source}{clients}"), &[error]);
+        }
+    }
+}
+
+#[test]
 fn rejects_bad_references_unknown_fields_and_limits() {
     let js = format!("{MODULE}{SERVER}module='app'\n");
     for (fields, message) in [

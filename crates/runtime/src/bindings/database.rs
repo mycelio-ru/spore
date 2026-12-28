@@ -1,3 +1,4 @@
+use super::access;
 mod api;
 mod backup;
 mod raw;
@@ -62,10 +63,11 @@ type SharedTransaction = Rc<Mutex<TransactionState>>;
 
 #[derive(Clone)]
 struct Scope {
+    id: Option<Rc<str>>,
     metrics: Arc<DatabaseMetrics>,
     db: Arc<Database>,
     transaction: Option<SharedTransaction>,
-    transactional: bool,
+    transaction_action: Option<&'static str>,
     typed_results: bool,
 }
 
@@ -118,6 +120,15 @@ impl MeasuredClient<'_> {
 }
 
 impl Scope {
+    fn require(&self, ctx: &mut Context, action: &str) -> JsResult<()> {
+        if let Some(id) = &self.id {
+            access::enforce(ctx, "database", id, action)?;
+        } else if !access::policy(ctx).dynamic_database() {
+            access::denied(ctx)?;
+        }
+        Ok(())
+    }
+
     fn measured(&self, operation: &'static str) -> MeasuredClient<'_> {
         MeasuredClient {
             scope: self,
@@ -126,10 +137,11 @@ impl Scope {
     }
     fn new(db: Arc<Database>, metrics: Arc<DatabaseMetrics>) -> Self {
         Self {
+            id: None,
             metrics,
             db,
             transaction: None,
-            transactional: false,
+            transaction_action: None,
             typed_results: false,
         }
     }
@@ -140,14 +152,15 @@ impl Scope {
             None => None,
         };
         if matches!(state.as_deref(), Some(TransactionState::Closed))
-            || self.transactional && !matches!(state.as_deref(), Some(TransactionState::Active(_)))
+            || self.transaction_action.is_some()
+                && !matches!(state.as_deref(), Some(TransactionState::Active(_)))
         {
             return Err(error("transaction is closed").into());
         }
         Ok(Lease {
             db: &self.db,
             state,
-            transactional: self.transactional,
+            transactional: self.transaction_action.is_some(),
         })
     }
 
@@ -171,9 +184,6 @@ struct Client {
     owns_connection: bool,
 }
 impl Client {
-    fn new(db: Arc<Database>, metrics: Arc<DatabaseMetrics>) -> Self {
-        Self::from_scope(Scope::new(db, metrics))
-    }
     fn from_scope(scope: Scope) -> Self {
         Self {
             handle: Rc::new(RefCell::new(Some(scope))),
@@ -206,6 +216,7 @@ fn get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let db = ctx
         .get_data::<Databases>()
         .and_then(|r| r.get(&id))
+        .filter(|_| access::visible(ctx, "database", &id))
         .cloned()
         .ok_or_else(|| {
             JsNativeError::reference().with_message(format!("unknown database '{id}'"))
@@ -215,12 +226,15 @@ fn get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .and_then(|c| c.databases.get(&id))
         .cloned()
         .unwrap_or_default();
-    Ok(Client::from_data(Client::new(db, metrics), ctx)?.into())
+    let mut scope = Scope::new(db, metrics);
+    scope.id = Some(id.into());
+    Ok(Client::from_data(Client::from_scope(scope), ctx)?.into())
 }
 
 fn query(this: &JsValue, args: &[JsValue], typed: bool, ctx: &mut Context) -> JsResult<JsValue> {
     prepare_promise(ctx, |ctx| {
         let scope = scope(this)?;
+        scope.require(ctx, "manage")?;
         let sql = string(args.get_or_undefined(0))?;
         let params = value::options(args.get_or_undefined(1), ctx)?;
         Ok(JsPromise::from_async_fn(
@@ -247,7 +261,7 @@ fn queries(class: &mut ClassBuilder<'_>) {
             NativeFunction::from_fn_ptr(|t, _, c| {
                 let mut scope = scope(t)?;
                 scope.typed_results = true;
-                if scope.transactional {
+                if scope.transaction_action.is_some() {
                     Ok(transaction::Handle::from_data(transaction::Handle(scope), c)?.into())
                 } else {
                     Ok(Client::from_data(Client::from_scope(scope), c)?.into())

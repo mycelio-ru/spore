@@ -1,0 +1,24 @@
+DEFINE TABLE agent_artifact SCHEMAFULL PERMISSIONS NONE;
+DEFINE FIELD context ON agent_artifact TYPE record<agent_context>;
+DEFINE FIELD name ON agent_artifact TYPE string;
+DEFINE FIELD last_version ON agent_artifact TYPE int;
+DEFINE INDEX artifact_name ON agent_artifact FIELDS context, name UNIQUE;
+
+DEFINE TABLE agent_artifact_version SCHEMAFULL PERMISSIONS NONE;
+DEFINE FIELD artifact ON agent_artifact_version TYPE record<agent_artifact>;
+DEFINE FIELD version ON agent_artifact_version TYPE int;
+DEFINE FIELD task ON agent_artifact_version TYPE option<record<agent_task>>;
+DEFINE FIELD file_id ON agent_artifact_version TYPE string;
+DEFINE FIELD mime_type ON agent_artifact_version TYPE string;
+DEFINE FIELD size ON agent_artifact_version TYPE int;
+DEFINE FIELD checksum ON agent_artifact_version TYPE string;
+DEFINE FIELD metadata ON agent_artifact_version TYPE object FLEXIBLE;
+DEFINE FIELD content_ref ON agent_artifact_version TYPE object;
+DEFINE FIELD content_ref.volume ON agent_artifact_version TYPE string;
+DEFINE FIELD content_ref.path ON agent_artifact_version TYPE string;
+DEFINE FIELD pinned ON agent_artifact_version TYPE bool;
+DEFINE FIELD created_at ON agent_artifact_version TYPE datetime;
+DEFINE FIELD sequence ON agent_artifact_version TYPE int;
+DEFINE INDEX artifact_version_number ON agent_artifact_version FIELDS artifact, version UNIQUE;
+DEFINE INDEX artifact_version_task ON agent_artifact_version FIELDS task, sequence;
+DEFINE INDEX artifact_version_date ON agent_artifact_version FIELDS created_at;

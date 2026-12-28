@@ -3,7 +3,7 @@ use crate::bindings::{bytes::Bytes, tensor};
 use boa_engine::{
     JsString,
     builtins::typed_array::TypedArrayKind,
-    object::builtins::{JsFloat32Array, JsFloat64Array, JsTypedArray, JsUint8Array},
+    object::builtins::{JsTypedArray, JsUint8Array},
     property::PropertyKey,
     value::JsVariant,
 };
@@ -168,15 +168,18 @@ fn encode(value: &JsValue, active: &mut HashSet<JsObject>, ctx: &mut Context) ->
                 view.at(0, ctx)?;
                 return match view.kind() {
                     Some(TypedArrayKind::Uint8) => Ok(params::owned_bytes(
-                        JsUint8Array::from_object(obj)?.to_vec(ctx)?,
+                        crate::bindings::bytes::copy(JsUint8Array::from_object(obj)?, ctx)?,
                     )),
-                    Some(TypedArrayKind::Float32) => {
-                        params::numeric_array(JsFloat32Array::from_object(obj)?.iter(ctx))
-                            .map_err(|e| invalid(e.to_string()))
-                    }
-                    Some(TypedArrayKind::Float64) => {
-                        params::numeric_array(JsFloat64Array::from_object(obj)?.iter(ctx))
-                            .map_err(|e| invalid(e.to_string()))
+                    Some(TypedArrayKind::Float32 | TypedArrayKind::Float64) => {
+                        let values = crate::bindings::bytes::numbers(&view, ctx, |x| x)?;
+                        let large = values.len() > 1024;
+                        let convert = move || params::numeric_array(values.into_iter());
+                        if large {
+                            crate::executor::fiber::blocking(ctx, convert)?
+                        } else {
+                            convert()
+                        }
+                        .map_err(|e| invalid(e.to_string()))
                     }
                     _ => Err(invalid("unsupported typed array")),
                 };

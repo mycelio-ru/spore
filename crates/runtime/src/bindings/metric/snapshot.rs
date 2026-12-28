@@ -23,7 +23,9 @@ pub(super) fn descriptors(
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
     let mut values = Vec::new();
+    let mut batch = Batch::default();
     for d in descs {
+        batch.step(ctx)?;
         let names = JsArray::from_iter(
             d.variable_labels
                 .iter()
@@ -57,11 +59,15 @@ pub(super) fn descriptors(
 
 pub(super) fn families(snapshots: Vec<Snapshot>, ctx: &mut Context) -> JsResult<JsValue> {
     let mut values = Vec::new();
+    let mut batch = Batch::default();
     for family in snapshots {
         let samples = family
             .samples
             .iter()
-            .map(|(metric, n)| sample(metric, *n, family.kind, ctx))
+            .map(|(metric, n)| {
+                batch.step(ctx)?;
+                sample(metric, *n, family.kind, ctx)
+            })
             .collect::<JsResult<Vec<_>>>()?;
         let samples = JsArray::from_iter(samples, ctx);
         let metric_type = match family.kind {
@@ -123,11 +129,13 @@ pub(super) fn sample(
         }
         MetricType::HISTOGRAM => {
             let histogram = metric.get_histogram();
+            let mut batch = Batch::default();
             let buckets = histogram
                 .get_bucket()
                 .iter()
                 .map(|b| {
-                    ObjectInitializer::new(ctx)
+                    batch.step(ctx)?;
+                    Ok(ObjectInitializer::new(ctx)
                         .property(js_string!("upperBound"), b.upper_bound(), Attribute::all())
                         .property(
                             js_string!("cumulativeCount"),
@@ -135,9 +143,9 @@ pub(super) fn sample(
                             Attribute::all(),
                         )
                         .build()
-                        .into()
+                        .into())
                 })
-                .collect::<Vec<_>>();
+                .collect::<JsResult<Vec<JsValue>>>()?;
             object.create_data_property_or_throw(
                 js_string!("count"),
                 JsBigInt::from(histogram.sample_count()),
@@ -152,17 +160,19 @@ pub(super) fn sample(
         }
         MetricType::SUMMARY => {
             let summary = metric.get_summary();
+            let mut batch = Batch::default();
             let quantiles = summary
                 .get_quantile()
                 .iter()
                 .map(|q| {
-                    ObjectInitializer::new(ctx)
+                    batch.step(ctx)?;
+                    Ok(ObjectInitializer::new(ctx)
                         .property(js_string!("quantile"), q.quantile(), Attribute::all())
                         .property(js_string!("value"), q.value(), Attribute::all())
                         .build()
-                        .into()
+                        .into())
                 })
-                .collect::<Vec<_>>();
+                .collect::<JsResult<Vec<JsValue>>>()?;
             object.create_data_property_or_throw(
                 js_string!("count"),
                 JsBigInt::from(summary.sample_count()),

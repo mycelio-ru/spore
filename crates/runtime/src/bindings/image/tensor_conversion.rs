@@ -1,5 +1,6 @@
 use crate::bindings::image;
 use crate::bindings::tensor::{index, native, parse_dtype, wrap};
+use crate::executor::fiber;
 use boa_engine::{Context, JsArgs, JsNativeError, JsResult, JsValue, js_string};
 use ndarray::{Axis, Ix4};
 use std::sync::Arc;
@@ -75,10 +76,18 @@ pub(super) fn to_tensor(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> 
             .with_message("normalization requires float32")
             .into());
     }
-    wrap(
-        convert_frame(&frame, width, height, layout, dtype, normalize),
-        ctx,
-    )
+    if dtype == DType::Uint8 && width == frame.width() && height == frame.height() {
+        let pixels = frame.shared_rgb8().insert_axis(Axis(0));
+        let array = match layout {
+            Layout::Nhwc => pixels,
+            Layout::Nchw => pixels.permuted_axes([0, 3, 1, 2]),
+        };
+        return wrap(Ok(Tensor::from_shared_u8(array.into_dyn())), ctx);
+    }
+    let result = fiber::blocking(ctx, move || {
+        convert_frame(&frame, width, height, layout, dtype, normalize)
+    })?;
+    wrap(result, ctx)
 }
 
 fn convert_frame(
@@ -89,14 +98,6 @@ fn convert_frame(
     dtype: DType,
     normalize: bool,
 ) -> Result<Tensor, TensorError> {
-    if dtype == DType::Uint8 && width == frame.width() && height == frame.height() {
-        let pixels = frame.shared_rgb8().insert_axis(Axis(0));
-        let array = match layout {
-            Layout::Nhwc => pixels,
-            Layout::Nchw => pixels.permuted_axes([0, 3, 1, 2]),
-        };
-        return Ok(Tensor::from_shared_u8(array.into_dyn()));
-    }
     let shape = match layout {
         Layout::Nhwc => [1, height as usize, width as usize, 3],
         Layout::Nchw => [1, 3, height as usize, width as usize],
@@ -180,8 +181,12 @@ pub(super) fn from_tensor(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> J
         Layout::Nhwc => pixels,
         Layout::Nchw => pixels.permuted_axes([1, 2, 0]),
     };
-    let frame = ::image::Image::from_hwc_rgb8(hwc)
-        .map_err(|e| JsNativeError::range().with_message(e.to_string()))?;
+    let frame = if hwc.is_standard_layout() {
+        ::image::Image::from_hwc_rgb8(hwc)
+    } else {
+        fiber::blocking(ctx, move || ::image::Image::from_hwc_rgb8(hwc))?
+    }
+    .map_err(|e| JsNativeError::range().with_message(e.to_string()))?;
     image::wrap(Arc::new(frame), ctx)
 }
 

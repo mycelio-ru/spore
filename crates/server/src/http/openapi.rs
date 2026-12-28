@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 
 pub(super) fn document(server: &HttpServer) -> Value {
     let mut paths = Map::new();
+    let mut bearer = false;
     for group in server.routes.values() {
         let Some(first) = group.endpoints.first() else {
             continue;
@@ -34,6 +35,12 @@ pub(super) fn document(server: &HttpServer) -> Value {
                 "503": {"description": "Достигнут предел одновременных запросов сервера"},
                 "default": {"description": "Статус и тело определяет обработчик"}
             }});
+            if endpoint.clients.is_some() {
+                bearer = true;
+                operation["security"] = json!([{"bearerAuth": []}]);
+                operation["responses"]["401"] =
+                    json!({"description": "Требуется действующий Bearer-токен"});
+            }
             if !parameters.is_empty() {
                 operation["parameters"] = Value::Array(parameters.clone());
             }
@@ -41,7 +48,12 @@ pub(super) fn document(server: &HttpServer) -> Value {
         }
         paths.insert(first.path.clone(), Value::Object(operations));
     }
-    json!({"openapi": "3.1.1", "info": {"title": server.id, "version": "unversioned"}, "paths": paths})
+    let mut doc = json!({"openapi": "3.1.1", "info": {"title": server.id, "version": "unversioned"}, "paths": paths});
+    if bearer {
+        doc["components"] =
+            json!({"securitySchemes": {"bearerAuth": {"type": "http", "scheme": "bearer"}}});
+    }
+    doc
 }
 
 pub(super) fn serialize(
@@ -68,6 +80,8 @@ mod tests {
     fn equivalent_paths_share_parameter_names_across_explicit_methods() {
         let config: ConfigFile = toml::from_str(
             r#"
+            [[principal]]
+            id = "reader"
             [[module]]
             name = "app"
             entrypoint = "app.js"
@@ -79,6 +93,7 @@ mod tests {
             method = "HEAD"
             path = "/{team}/{id}"
             handler = "head"
+            clients = [{principal="reader",token="private-token"}]
             [[http-server.endpoint]]
             method = "OPTIONS"
             path = "/{group}/{key}"
@@ -94,6 +109,14 @@ mod tests {
         assert_eq!(paths.len(), 1);
         let methods = paths["/{team}/{id}"].as_object().unwrap();
         assert_eq!(methods.len(), 2);
+        assert_eq!(
+            doc["components"]["securitySchemes"]["bearerAuth"]["scheme"],
+            "bearer"
+        );
+        assert_eq!(methods["head"]["security"], json!([{"bearerAuth": []}]));
+        assert!(methods["head"]["responses"]["401"].is_object());
+        assert!(methods["options"].get("security").is_none());
+        assert!(!doc.to_string().contains("private-token"));
         for method in ["head", "options"] {
             let params = &methods[method]["parameters"];
             assert_eq!(params[0]["name"], "team");

@@ -32,6 +32,9 @@ clap = { version = "4.6.10", features = ["derive"] }
 clap_complete = {version = "4.6.12"}
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+jsonschema = { version = "0.67", default-features = false }
+fastrand = "2"
+httpdate = "1"
 yaml_serde = "0.10"
 toml = {version = "1.2.3+spec-1.1.0"}
 thiserror = { version = "2.0.21" }

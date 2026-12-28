@@ -13,6 +13,18 @@ pub struct ClientOptions {
     pub headers: HeaderMap,
 }
 
+impl Default for ClientOptions {
+    fn default() -> Self {
+        let limits = super::Limits::default();
+        Self {
+            base_url: None,
+            timeout: limits.timeout,
+            max_response_bytes: limits.max_request_bytes,
+            headers: HeaderMap::new(),
+        }
+    }
+}
+
 pub struct NamedClient {
     transport: Client,
     options: ClientOptions,
@@ -138,6 +150,24 @@ impl NamedClient {
         overrides: HeaderMap,
         body: Option<(Body, &'static str)>,
     ) -> Result<super::http::Response<Vec<u8>>> {
+        let (parts, stream) = self
+            .request_stream(method, target, query, overrides, body)
+            .await?
+            .into_parts();
+        Ok(super::http::Response::from_parts(
+            parts,
+            stream.collect().await?,
+        ))
+    }
+
+    pub async fn request_stream(
+        &self,
+        method: Method,
+        target: &str,
+        query: &[(String, String)],
+        overrides: HeaderMap,
+        body: Option<(Body, &'static str)>,
+    ) -> Result<super::http::Response<ResponseStream>> {
         let mut url = self.resolve(target)?;
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
@@ -161,23 +191,48 @@ impl NamedClient {
             response.content_length().is_none_or(|n| n <= limit as u64),
             "HTTP response exceeds {limit} bytes"
         );
-        let mut payload = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(reqwest::Error::without_url)?
-        {
-            ensure!(
-                chunk.len() <= limit - payload.len(),
-                "HTTP response exceeds {limit} bytes"
-            );
-            payload.extend_from_slice(&chunk);
-        }
-        let mut result = super::http::Response::new(payload);
+        let mut result = super::http::Response::new(());
         *result.status_mut() = response.status();
         *result.version_mut() = response.version();
         *result.headers_mut() = std::mem::take(response.headers_mut());
-        Ok(result)
+        Ok(result.map(|_| ResponseStream {
+            response,
+            remaining: limit,
+            limit,
+        }))
+    }
+}
+
+pub struct ResponseStream {
+    response: reqwest::Response,
+    remaining: usize,
+    limit: usize,
+}
+
+impl ResponseStream {
+    pub async fn collect(mut self) -> Result<Vec<u8>> {
+        let mut payload = Vec::new();
+        while let Some(chunk) = self.chunk().await? {
+            payload.extend_from_slice(&chunk);
+        }
+        Ok(payload)
+    }
+
+    pub async fn chunk(&mut self) -> Result<Option<super::body::Bytes>> {
+        let chunk = self
+            .response
+            .chunk()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        if let Some(bytes) = &chunk {
+            ensure!(
+                bytes.len() <= self.remaining,
+                "HTTP response exceeds {} bytes",
+                self.limit
+            );
+            self.remaining -= bytes.len();
+        }
+        Ok(chunk)
     }
 }
 
@@ -197,4 +252,16 @@ pub fn absolute_http_url(raw: &str) -> Result<Url> {
     let url = Url::parse(raw)?;
     ensure!(url.has_host(), "expected URL with a host");
     Ok(url)
+}
+
+pub fn is_connect(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(reqwest::Error::is_connect)
+}
+
+pub fn is_timeout(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(reqwest::Error::is_timeout)
 }

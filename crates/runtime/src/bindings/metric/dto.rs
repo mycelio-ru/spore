@@ -35,8 +35,10 @@ fn check_labels<'a>(labels: impl Iterator<Item = &'a str>) -> JsResult<()> {
 
 pub(super) fn parse(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<Snapshot>> {
     let mut result = Vec::new();
+    let mut batch = Batch::default();
     let mut names = BTreeSet::new();
     for family in array(value, ctx)? {
+        batch.step(ctx)?;
         let o = options_object(&family)?;
         let name = string(&o.get(js_string!("name"), ctx)?)?;
         let help = string(&o.get(js_string!("help"), ctx)?)?;
@@ -56,6 +58,7 @@ pub(super) fn parse(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<Snapshot
         let mut samples = Vec::new();
         let mut series = BTreeSet::new();
         for row in array(&o.get(js_string!("metrics"), ctx)?, ctx)? {
+            batch.step(ctx)?;
             let row = options_object(&row)?;
             let l = row.get(js_string!("labels"), ctx)?;
             let labels = if l.is_undefined() {
@@ -128,6 +131,7 @@ pub(super) fn parse(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<Snapshot
                     let mut last = None;
                     let mut previous_count = 0;
                     for v in array(&row.get(js_string!("buckets"), ctx)?, ctx)? {
+                        batch.step(ctx)?;
                         let b = options_object(&v)?;
                         let bound = handle::number(&b.get(js_string!("upperBound"), ctx)?)?;
                         let cumulative =
@@ -153,6 +157,7 @@ pub(super) fn parse(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<Snapshot
                     s.set_sample_count(count);
                     let mut last = None;
                     for v in array(&row.get(js_string!("quantiles"), ctx)?, ctx)? {
+                        batch.step(ctx)?;
                         let q = options_object(&v)?;
                         let rank = handle::number(&q.get(js_string!("quantile"), ctx)?)?;
                         if !(0.0..=1.0).contains(&rank) || last.is_some_and(|v| rank <= v) {
@@ -182,23 +187,27 @@ pub(super) fn parse(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<Snapshot
     Ok(result)
 }
 
-pub(super) fn validate(families: &[Snapshot], descs: &[Desc]) -> JsResult<()> {
+pub(super) fn validate(families: &[Snapshot], descs: &[Desc], ctx: &Context) -> JsResult<()> {
+    let mut batch = Batch::default();
     for f in families {
-        for (m, _) in &f.samples {
-            if !descs.iter().any(|d| {
-                d.fq_name == f.name
+        'sample: for (m, _) in &f.samples {
+            for d in descs {
+                batch.step(ctx)?;
+                if d.fq_name == f.name
                     && d.help == f.help
                     && m.label.len() == d.variable_labels.len() + d.const_label_pairs.len()
                     && d.const_label_pairs.iter().all(|c| m.label.contains(c))
                     && d.variable_labels
                         .iter()
                         .all(|v| m.label.iter().any(|p| p.name() == v))
-            }) {
-                return Err(invalid(format!(
-                    "sample does not match a declared descriptor for '{}'",
-                    f.name
-                )));
+                {
+                    continue 'sample;
+                }
             }
+            return Err(invalid(format!(
+                "sample does not match a declared descriptor for '{}'",
+                f.name
+            )));
         }
     }
     Ok(())

@@ -5,7 +5,7 @@ edition.workspace = true
 publish = false
 
 [features]
-metrics-push = ["metrics-protobuf", "dep:base64", "dep:rustix"]
+metrics-push = ["metrics-protobuf", "dep:rustix"]
 default = ["metrics-protobuf"]
 metrics-protobuf = []
 coarse-timer = ["prometheus/nightly"]
@@ -13,11 +13,12 @@ cuda = ["inference/cuda"]
 process = ["prometheus/process"]
 
 [dependencies]
+agent = { path = "../agent" }
 audio = { path = "../audio" }
 message = { path = "../message" }
 signal = { path = "../signal" }
 signal-processor-abi = { path = "../signal/processor/abi" }
-base64 = { workspace = true, optional = true }
+base64.workspace = true
 spore-http = { path = "../spore-http" }
 prometheus.workspace = true
 anyhow.workspace = true
@@ -25,14 +26,20 @@ boa_engine.workspace = true
 boa_gc.workspace = true
 database = { path = "../database" }
 channel = { path = "../channel" }
+corosensei = "0.3.4"
 canvas = { path = "../canvas" }
 image = { path = "../image" }
 inference = { path = "../inference" }
+jsonschema.workspace = true
+llm = { path = "../llm" }
 tempfile = "3"
 tensor = { path = "../tensor" }
 media = { path = "../media" }
 ndarray.workspace = true
 url.workspace = true
+uuid = { version = "1", features = ["v4"] }
+subtle = "2"
+sha2 = "0.10"
 futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -47,3 +54,6 @@ rustix = { workspace = true, optional = true }
 [dev-dependencies]
 libloading.workspace = true
 protobuf.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { workspace = true, features = ["process"] }

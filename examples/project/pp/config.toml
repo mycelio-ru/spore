@@ -3,6 +3,7 @@ level = "info"
 
 [runtime]
 module_dir = "./src"
+instance_threads = 1
 
 [[module]]
 name = "ping"

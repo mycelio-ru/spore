@@ -1,3 +1,4 @@
+use runtime::config::ModelConfig;
 use server::config::Config;
 use std::path::Path;
 
@@ -12,10 +13,10 @@ fn loads_va_entrypoint_relative_to_the_configuration_file() {
     };
     assert_eq!(path, &dir.join("data/database"));
     assert_eq!(config.runtime.models.len(), 4);
-    assert_eq!(
-        config.runtime.models["yolo"].path,
-        dir.join("../../asset/model/yolo26n.onnx")
-    );
+    let ModelConfig::OnnxRuntime { path, .. } = &config.runtime.models["yolo"] else {
+        panic!("expected ONNX for yolo");
+    };
+    assert_eq!(path, &dir.join("../../asset/model/yolo26n.onnx"));
     let group = &config.runtime.groups["classifier"];
     assert_eq!(group.module.entrypoint, dir.join("src/classifier.js"));
     assert!(group.module.entrypoint.is_file());
@@ -43,10 +44,10 @@ fn loads_cpu_and_cuda_inference_examples() {
         let config = Config::new(dir.join(file)).unwrap();
         assert_eq!(config.runtime.models.len(), ids.len());
         for id in ids {
-            assert_eq!(
-                config.runtime.models[*id].path,
-                dir.join("model/double.onnx")
-            );
+            let ModelConfig::OnnxRuntime { path, .. } = &config.runtime.models[*id] else {
+                panic!("expected ONNX for {id}");
+            };
+            assert_eq!(path, &dir.join("model/double.onnx"));
         }
     }
 }

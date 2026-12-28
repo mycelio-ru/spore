@@ -25,10 +25,13 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
         NativeFunction::from_fn_ptr(|t, a, c| {
             prepare_promise(c, |c| {
                 let scope = scope(t)?;
-                if scope.transactional {
+                if scope.transaction_action.is_some() {
                     return Err(invalid("nested transaction"));
                 }
                 let options = value::options(a.get_or_undefined(0), c)?;
+                let read_only = matches!(options.get("readOnly"), Some(Value::Bool(true)));
+                let action = if read_only { "read" } else { "write" };
+                scope.require(c, action)?;
                 Ok(JsPromise::from_async_fn(
                     async move |ctx| {
                         use database::surrealdb::{method::IsolationLevel, types::SurrealValue};
@@ -75,10 +78,11 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
                             .expect("database resources")
                             .track_transaction(&tx, &scope.db);
                         let client = Handle(Scope {
+                            id: scope.id,
                             metrics: scope.metrics,
                             db: scope.db,
                             transaction: Some(tx),
-                            transactional: true,
+                            transaction_action: Some(action),
                             typed_results: scope.typed_results,
                         });
                         Ok(Handle::from_data(client, &mut ctx.borrow_mut())?.into())
@@ -96,6 +100,7 @@ fn transaction_methods(c: &mut ClassBuilder<'_>) {
         0,
         NativeFunction::from_async_fn(async |t, _, ctx| {
             let scope = scope(t)?;
+            scope.require(&mut ctx.borrow_mut(), "read")?;
             let lease = scope.lease().await?;
             let tx = lease
                 .transaction()
@@ -112,10 +117,10 @@ fn transaction_methods(c: &mut ClassBuilder<'_>) {
         0,
         NativeFunction::from_fn_ptr(|t, _, c| {
             let mut scope = scope(t)?;
-            if !scope.transactional {
+            if scope.transaction_action.is_none() {
                 return Err(invalid("expected transaction"));
             }
-            scope.transactional = false;
+            scope.transaction_action = None;
             Ok(Client::from_data(Client::from_scope(scope), c)?.into())
         }),
     );
@@ -126,8 +131,11 @@ fn transaction_methods(c: &mut ClassBuilder<'_>) {
             NativeFunction::from_copy_closure(move |t, _, c| {
                 prepare_promise(c, |c| {
                     let mut scope = scope(t)?;
-                    if !scope.transactional {
-                        return Err(invalid("expected transaction"));
+                    let action = scope
+                        .transaction_action
+                        .ok_or_else(|| invalid("expected transaction"))?;
+                    if commit {
+                        scope.require(c, action)?;
                     }
                     Ok(JsPromise::from_async_fn(
                         async move |ctx| {
@@ -150,7 +158,7 @@ fn transaction_methods(c: &mut ClassBuilder<'_>) {
                             let client = request.finish(client).map_err(error)?;
                             *state = TransactionState::Finished(client);
                             drop(state);
-                            scope.transactional = false;
+                            scope.transaction_action = None;
                             Ok(
                                 Client::from_data(
                                     Client::from_scope(scope),

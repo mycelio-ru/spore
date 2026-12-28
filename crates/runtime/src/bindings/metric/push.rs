@@ -27,7 +27,7 @@ fn hostname(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
 
 #[cfg(feature = "metrics-push")]
 fn prepare(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsPromise> {
-    let registry = registry(this)?;
+    let (id, registry) = registry(this, "read", ctx)?;
     let catalog = ctx.get_data::<Arc<MetricCatalog>>().unwrap().clone();
     let gateway = catalog
         .gateway
@@ -82,6 +82,7 @@ fn prepare(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsPr
                 .into_iter()
                 .map(crate::metrics::family::Snapshot::into_proto)
                 .collect();
+            require(id.as_deref(), "read", &mut ctx.borrow_mut())?;
             gateway
                 .send(destination, method, families)
                 .await

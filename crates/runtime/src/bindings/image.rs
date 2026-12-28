@@ -1,11 +1,12 @@
 mod letterbox;
 mod tensor_conversion;
 
+use crate::executor::fiber;
 use boa_engine::{
     Context, JsArgs, JsData, JsNativeError, JsObject, JsResult, JsValue, NativeFunction,
     class::{Class, ClassBuilder},
     js_string,
-    object::builtins::JsUint8Array,
+    object::builtins::{AlignedVec, JsArrayBuffer, JsUint8Array},
     property::{Attribute, PropertyDescriptor},
 };
 use boa_gc::{Finalize, Trace};
@@ -39,8 +40,9 @@ impl Class for Frame {
                     let object = args.get_or_undefined(0).as_object().ok_or_else(|| {
                         JsNativeError::typ().with_message("expected JPEG Uint8Array")
                     })?;
-                    let bytes = JsUint8Array::from_object(object)?.to_vec(ctx)?;
-                    let frame = Image::decode_jpeg(&bytes)
+                    let bytes =
+                        crate::bindings::bytes::copy(JsUint8Array::from_object(object)?, ctx)?;
+                    let frame = fiber::blocking(ctx, move || Image::decode_jpeg(&bytes))?
                         .map_err(|e| JsNativeError::error().with_message(e.to_string()))?;
                     wrap(Arc::new(frame), ctx)
                 }),
@@ -71,10 +73,14 @@ impl Class for Frame {
                     }
                     let frame = snapshot(this)
                         .ok_or_else(|| JsNativeError::typ().with_message("expected Image"))?;
-                    let bytes = frame
-                        .encode_jpeg()
-                        .map_err(|e| JsNativeError::error().with_message(e.to_string()))?;
-                    Ok(JsUint8Array::from_iter(bytes, ctx)?.into())
+                    let bytes = fiber::blocking(ctx, move || {
+                        frame
+                            .encode_jpeg()
+                            .map(|bytes| AlignedVec::from_iter(0, bytes))
+                    })?
+                    .map_err(|e| JsNativeError::error().with_message(e.to_string()))?;
+                    let buffer = JsArrayBuffer::from_byte_block(bytes, ctx)?;
+                    Ok(JsUint8Array::from_array_buffer(buffer, ctx)?.into())
                 }),
             );
         Ok(())

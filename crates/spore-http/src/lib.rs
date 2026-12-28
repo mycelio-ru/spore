@@ -3,10 +3,14 @@ mod client;
 mod connection;
 mod request;
 mod server;
+mod sse;
+pub use sse::SseDecoder;
 pub mod websocket;
 
 pub use axum::{Router, body, http, routing};
-pub use client::{ClientOptions, NamedClient, absolute_http_url};
+pub use client::{
+    ClientOptions, NamedClient, ResponseStream, absolute_http_url, is_connect, is_timeout,
+};
 pub use reqwest::{Body as ClientBody, Client};
 pub use server::{BoundServer, Limits, RequestLimits, Server};
 

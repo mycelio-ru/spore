@@ -1,3 +1,4 @@
+use super::access;
 use super::http::{attach_body, header_view, outgoing_body, outgoing_headers};
 use crate::http::ReplyBody;
 use boa_engine::{
@@ -10,12 +11,16 @@ use boa_engine::{
 };
 use boa_gc::{Finalize, Trace};
 use spore_http::{ClientBody, NamedClient, http::Method};
-use std::{collections::BTreeMap, rc::Rc};
+use std::{collections::BTreeMap, sync::Arc};
 
-pub(crate) type Clients = Rc<BTreeMap<String, Rc<NamedClient>>>;
+pub(crate) type Clients = Arc<BTreeMap<String, Arc<NamedClient>>>;
 
 #[derive(Trace, Finalize, JsData)]
-pub(crate) struct HttpClient(#[unsafe_ignore_trace] Rc<NamedClient>);
+pub(crate) struct HttpClient {
+    id: String,
+    #[unsafe_ignore_trace]
+    client: Arc<NamedClient>,
+}
 
 fn get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let id: String = args.get_or_undefined(0).try_js_into(ctx)?;
@@ -23,11 +28,12 @@ fn get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .get_data::<Clients>()
         .expect("registered clients")
         .get(&id)
+        .filter(|_| access::visible(ctx, "http-client", &id))
         .cloned()
         .ok_or_else(|| {
             JsNativeError::reference().with_message(format!("unknown http-client '{id}'"))
         })?;
-    Ok(HttpClient::from_data(HttpClient(client), ctx)?.into())
+    Ok(HttpClient::from_data(HttpClient { id, client }, ctx)?.into())
 }
 
 fn query(value: JsValue, ctx: &mut Context) -> JsResult<Vec<(String, String)>> {
@@ -73,18 +79,21 @@ fn error(e: impl std::fmt::Display) -> JsNativeError {
     JsNativeError::error().with_message(e.to_string())
 }
 
-fn named(this: &JsValue) -> JsResult<Rc<NamedClient>> {
-    this.as_object()
-        .and_then(|o| o.downcast_ref::<HttpClient>().map(|c| c.0.clone()))
-        .ok_or_else(|| {
-            JsNativeError::typ()
-                .with_message("expected HttpClient")
-                .into()
+fn named(this: &JsValue, ctx: &mut Context) -> JsResult<Arc<NamedClient>> {
+    let (id, client) = this
+        .as_object()
+        .and_then(|object| {
+            object
+                .downcast_ref::<HttpClient>()
+                .map(|c| (c.id.clone(), c.client.clone()))
         })
+        .ok_or_else(|| JsNativeError::typ().with_message("expected HttpClient"))?;
+    access::enforce(ctx, "http-client", &id, "request")?;
+    Ok(client)
 }
 
 fn prepare(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsPromise> {
-    let client = named(this)?;
+    let client = named(this, ctx)?;
     let target: String = args.get_or_undefined(0).try_js_into(ctx)?;
     let options = args.get_or_undefined(1);
     let options = if options.is_undefined() {
@@ -115,6 +124,7 @@ fn prepare(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsPr
                         .map_err(error)?;
                     Some((ClientBody::from(tokio::fs::File::from_std(file)), ty))
                 }
+                Some((ReplyBody::Stream(_), _)) => unreachable!("JS request bodies cannot stream"),
                 Some((ReplyBody::Bytes(data), ty)) => Some((ClientBody::from(data), ty)),
                 None => None,
             };
@@ -144,13 +154,16 @@ impl Class for HttpClient {
     const ATTRIBUTES: Attribute = Attribute::empty();
 
     fn init(class: &mut ClassBuilder<'_>) -> JsResult<()> {
-        class
-            .static_method(js_string!("get"), 1, NativeFunction::from_fn_ptr(get))
-            .method(
+        class.static_method(js_string!("get"), 1, NativeFunction::from_fn_ptr(get));
+        if class
+            .context()
+            .has_global_class::<super::websocket::Socket>()
+        {
+            class.method(
                 js_string!("connectWebSocket"),
                 1,
                 NativeFunction::from_async_fn(async |this, args, ctx| {
-                    let client = named(this)?;
+                    let client = named(this, &mut ctx.borrow_mut())?;
                     let target: String = args
                         .get_or_undefined(0)
                         .try_js_into(&mut ctx.borrow_mut())?;
@@ -161,16 +174,17 @@ impl Class for HttpClient {
                         .map_err(|e| error(format!("{e:#}")))?;
                     super::websocket::Socket::wrap(session, &mut ctx.borrow_mut())
                 }),
-            )
-            .method(
-                js_string!("request"),
-                1,
-                NativeFunction::from_fn_ptr(|this, args, ctx| {
-                    Ok(prepare(this, args, ctx)
-                        .or_else(|e| JsPromise::reject(e, ctx))?
-                        .into())
-                }),
             );
+        }
+        class.method(
+            js_string!("request"),
+            1,
+            NativeFunction::from_fn_ptr(|this, args, ctx| {
+                Ok(prepare(this, args, ctx)
+                    .or_else(|e| JsPromise::reject(e, ctx))?
+                    .into())
+            }),
+        );
         Ok(())
     }
 
@@ -178,5 +192,55 @@ impl Class for HttpClient {
         Err(JsNativeError::typ()
             .with_message("use HttpClient.get(id)")
             .into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ConfigFile;
+
+    #[test]
+    fn retained_handle_checks_current_policy_before_use() -> anyhow::Result<()> {
+        let config =
+            toml::from_str::<ConfigFile>("[access]\nmode='strict'\n[[http-client]]\nid='api'")?
+                .resolve(".".as_ref())?;
+        let ctx = &mut Context::default();
+        crate::bindings::errors::register(ctx, false).unwrap();
+        ctx.insert_data(crate::bindings::Execution(
+            crate::execution::ExecutionContext::root(config.access.anonymous()),
+        ));
+        access::register(ctx).unwrap();
+        ctx.register_global_class::<crate::bindings::websocket::Socket>()
+            .unwrap();
+        ctx.register_global_class::<HttpClient>().unwrap();
+        // Simulate a handle obtained before the current caller lost access.
+        let handle = HttpClient::from_data(
+            HttpClient {
+                id: "api".into(),
+                client: Arc::new(config.http_clients["api"].build()?),
+            },
+            ctx,
+        )
+        .unwrap();
+        ctx.register_global_property(js_string!("saved"), handle, Attribute::empty())
+            .unwrap();
+        let result = ctx
+            .eval(boa_engine::Source::from_bytes(
+                r#"
+            Promise.all(["request", "connectWebSocket"].map(async method => {
+                try { await saved[method]("relative"); }
+                catch (e) { return e instanceof AccessDeniedError; }
+                return false;
+            })).then(values => values.every(Boolean))
+        "#,
+            ))
+            .unwrap();
+        ctx.run_jobs().unwrap();
+        let promise = JsPromise::from_object(result.as_object().unwrap()).unwrap();
+        assert!(
+            matches!(promise.state(), boa_engine::builtins::promise::PromiseState::Fulfilled(v) if v.as_boolean()==Some(true))
+        );
+        Ok(())
     }
 }

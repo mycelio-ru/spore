@@ -766,3 +766,115 @@ async fn signal_graph_delivers_final_pcm_and_exits_after_eof() {
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("received PCM 0.25"));
 }
+
+#[tokio::test]
+async fn audit_distinguishes_policy_from_admission_without_file_details() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        dir.path().join("app.js"),
+        r#"
+        const volume = Volume.get("data");
+        const file = volume.get("private-path");
+        await file.write(new Uint8Array([42]));
+        if (!volume.find().some(f => f.path === "private-path")) throw Error("missing file");
+        try {
+            await file.readText();
+            console.log("read completed");
+        } catch(e) {
+            if (!(e instanceof AccessDeniedError)) throw e;
+            console.log("read denied");
+        }
+    "#,
+    )
+    .unwrap();
+    for (mode, audit, expected) in [
+        ("strict", "all", 4),
+        ("strict", "denied", 1),
+        ("strict", "disabled", 0),
+        ("permissive", "denied", 1),
+        ("disabled", "all", 0),
+    ] {
+        std::fs::write(
+            &config,
+            format!(
+                r#"
+            [logging]
+            level="info"
+            [access]
+            mode="{mode}"
+            audit="{audit}"
+            [[volume]]
+            id="data"
+            path="."
+            [[module]]
+            name="app"
+            entrypoint="app.js"
+            [[instance]]
+            id="app"
+            module="app"
+            [[instance.access.volume]]
+            id="data"
+            actions=["write","list"]
+            [[instance.scheduler]]
+            min=1
+            max=1
+            restart={{policy="never"}}
+        "#
+            ),
+        )
+        .unwrap();
+        let output = serve(config.to_str().unwrap()).await;
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{log}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let admitted = mode != "strict";
+        assert!(
+            log.contains(if admitted {
+                "read completed"
+            } else {
+                "read denied"
+            }),
+            "{log}"
+        );
+        assert!(!log.contains("private-path"));
+        let events: Vec<_> = log
+            .lines()
+            .filter(|l| l.contains(" INFO access: "))
+            .collect();
+        assert_eq!(events.len(), expected, "{log}");
+        if mode == "strict" && audit == "all" {
+            for action in ["get", "write", "list", "read"] {
+                let field = format!(r#"action="{action}""#);
+                assert_eq!(
+                    events.iter().filter(|e| e.contains(&field)).count(),
+                    1,
+                    "{log}"
+                );
+            }
+        }
+        for event in events {
+            assert!(
+                event.contains("initiator=instance:")
+                    && event.contains("caller=instance:")
+                    && event.contains("executor=instance:")
+                    && event.contains(r#"resource="volume:data""#),
+                "{event}"
+            );
+            if event.contains(r#"action="read""#) {
+                assert!(
+                    event.contains(&format!("allowed=false admitted={admitted}")),
+                    "{event}"
+                );
+            } else {
+                assert!(
+                    audit == "all" && event.contains("allowed=true admitted=true"),
+                    "{event}"
+                );
+            }
+        }
+    }
+}

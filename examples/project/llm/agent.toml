@@ -1,0 +1,79 @@
+[logging]
+level = "info"
+
+[access]
+mode = "strict"
+
+[[model]]
+id = "assistant"
+engine = "openai-chat"
+base_url = "http://127.0.0.1:8001/v1/"
+model = "Qwen"
+max_context_tokens = 4096
+stream = true
+
+[[channel]]
+id = "result"
+capacity = 1
+policy = "block"
+publish = true
+
+[[module]]
+name = "inventory"
+entrypoint = "inventory.js"
+[module.js]
+capabilities = []
+
+[[tool]]
+id = "check_stock"
+module = "inventory"
+handler = "checkStock"
+description = "Return the current quantity in stock for the given SKU."
+[tool.input_schema]
+type = "object"
+properties = { sku = { type = "string", enum = ["A-17"] } }
+required = ["sku"]
+additionalProperties = false
+
+[[role]]
+id = "inventory_reader"
+[[role.tool]]
+id = "check_stock"
+actions = ["view", "call"]
+
+[[agent]]
+id = "stock_assistant"
+roles = ["inventory_reader"]
+model = "assistant"
+instruction = "Use check_stock exactly once for the requested SKU. Reply with the integer count from the tool result. Output digits only."
+tools = ["check_stock"]
+[agent.context]
+reserve_tokens = 256
+[agent.limits]
+max_steps = 2
+max_tool_calls = 1
+timeout_ms = 60000
+[[agent.access.model]]
+id = "assistant"
+actions = ["run"]
+
+[[module]]
+name = "app"
+entrypoint = "agent.js"
+[module.js]
+capabilities = ["agent", "console", "channel"]
+
+[[instance]]
+id = "app"
+module = "app"
+roles = ["inventory_reader"]
+[[instance.access.agent]]
+id = "stock_assistant"
+actions = ["view", "run"]
+[[instance.access.channel]]
+id = "result"
+actions = ["send"]
+[[instance.scheduler]]
+min = 1
+max = 1
+restart = { policy = "never" }

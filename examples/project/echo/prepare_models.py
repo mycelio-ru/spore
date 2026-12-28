@@ -51,23 +51,27 @@ def adapt_mms(source, target):
     onnx.save(model, target)
 
 
+def prepare_asr(work):
+    frontend = fetch(work / "onnx_asr.whl",
+        "https://files.pythonhosted.org/packages/b4/80/"
+        "ae4dee0244d9053631764e3ee52493432c54e181fd37d777951329f39c30/onnx_asr-0.13.0-py3-none-any.whl",
+        "086b6b8caf6986e23d80a992dec4066e4427df315345a0bb0f342002861141cd")
+    giga = fetch(work / "giga.onnx",
+        "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/"
+        "7f6d12bba540bd0b3bb1c198ad18d7e5b0f043c2/v3_ctc.int8.onnx",
+        "ceb61454e2e1a2dec5872cbac1de0fe0a4271d1148f6b26b5bda53ff30a12acd")
+    adapt_gigaam(giga, frontend, work / "asr.onnx")
+
+
 def main():
     MODELS.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=MODELS) as tmp:
         work = Path(tmp)
-        frontend = fetch(work / "onnx_asr.whl",
-            "https://files.pythonhosted.org/packages/b4/80/"
-            "ae4dee0244d9053631764e3ee52493432c54e181fd37d777951329f39c30/onnx_asr-0.13.0-py3-none-any.whl",
-            "086b6b8caf6986e23d80a992dec4066e4427df315345a0bb0f342002861141cd")
-        giga = fetch(work / "giga.onnx",
-            "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/"
-            "7f6d12bba540bd0b3bb1c198ad18d7e5b0f043c2/v3_ctc.int8.onnx",
-            "ceb61454e2e1a2dec5872cbac1de0fe0a4271d1148f6b26b5bda53ff30a12acd")
+        prepare_asr(work)
         mms = fetch(work / "mms.onnx",
             "https://huggingface.co/Xenova/mms-tts-rus/resolve/"
             "4eae20fc9e3442ec4ad1254d7f703a8cbbbab692/onnx/model_quantized.onnx",
             "6b5f850706ef7460501934c79f68f9af467776fff599bb07b6d9a6d3caa3f1f2")
-        adapt_gigaam(giga, frontend, work / "asr.onnx")
         adapt_mms(mms, work / "tts.onnx")
         for name in ("asr.onnx", "tts.onnx"):
             (work / name).replace(MODELS / name)

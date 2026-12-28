@@ -1,28 +1,38 @@
+mod access;
+pub use access::AccessManager;
+mod agents;
 mod bindings;
 mod channels;
 pub use channels::{ChannelHandle, ChannelSender};
 pub mod config;
 mod databases;
+mod error;
+mod execution;
 mod executor;
 pub mod http;
 pub mod instance;
+mod memory;
 pub mod metrics;
 mod models;
 pub mod module;
 mod pipe;
+mod pool;
 pub mod scheduler;
+mod tools;
 pub use signal::{graph as signal_graph, processor as signal_processor};
 
 use anyhow::{Context as _, Result};
-use bindings::{ChannelAccess, Registry};
+use bindings::Registry;
 use channel::Channel;
 
 pub type Message = message::Message<Arc<signal::stream::StreamBlock>>;
 pub type Fields = message::Fields<Arc<signal::stream::StreamBlock>>;
 pub type Field = message::Field<Arc<signal::stream::StreamBlock>>;
 use config::Config;
-use executor::Executor;
-use futures_util::stream::{FuturesUnordered, StreamExt};
+use futures_util::{
+    FutureExt,
+    stream::{FuturesUnordered, StreamExt},
+};
 use instance::InstanceId;
 use scheduler::{ExitReason, Scheduler};
 use std::collections::BTreeMap;
@@ -39,6 +49,8 @@ pub struct Runtime {
     channels: BTreeMap<String, ChannelHandle>,
     published_channels: Registry,
     stream_slots: signal_graph::Slots,
+    call_notifications: executor::hooks::Queue,
+    tool_instances: tools::Instances,
 }
 
 impl Runtime {
@@ -72,10 +84,12 @@ impl Runtime {
             channels.insert(id.clone(), channel);
         }
         Self {
+            tool_instances: tools::Instances::new(&config.tools),
             config,
             channels,
-            published_channels: Rc::new(published_channels),
+            published_channels: Arc::new(published_channels),
             stream_slots: Arc::new(slots),
+            call_notifications: Default::default(),
         }
     }
 
@@ -106,7 +120,6 @@ impl Runtime {
     pub async fn prepare(self, stop: watch::Receiver<bool>) -> Result<PreparedRuntime> {
         let config = &self.config;
         let processors = signal_processor::load(&config.signal_processors)?;
-        let models = models::load_models(&config.models)?;
         let volumes = config
             .volumes
             .iter()
@@ -130,9 +143,10 @@ impl Runtime {
                 let client = options
                     .build()
                     .with_context(|| format!("build http-client '{id}'"))?;
-                Ok((id.clone(), Rc::new(client)))
+                Ok((id.clone(), Arc::new(client)))
             })
             .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+        let models = models::load_models(&config.models, &http_clients)?;
         let signals = Arc::new(signal_graph::Signals::new(
             signal_graph::Config {
                 config_dir: &config.config_dir,
@@ -146,15 +160,31 @@ impl Runtime {
             self.stream_slots.clone(),
             stop.clone(),
         )?);
+        let mut agents = agents::Registry::new(config, &volumes, &http_clients)?;
+        if let Some(settings) = &config.system_database {
+            agents.system_database = Some(Arc::new(databases::open_system(settings).await?));
+        }
+        let memories =
+            memory::Registry::open(config, agents.system_database.as_ref(), &models).await?;
         let resources = bindings::Resources {
-            signals,
-            http_clients: Rc::new(http_clients),
-            volumes,
-            models,
-            databases,
-            metrics: config.metrics.clone(),
+            agents,
+            contexts: Default::default(),
+            execution: execution::ExecutionContext::root(config.access.anonymous()),
+            shared: bindings::Shared {
+                #[cfg(all(test, target_os = "linux"))]
+                probe: None,
+                signals,
+                http_clients: Arc::new(http_clients),
+                volumes,
+                models,
+                databases,
+                memories,
+                metrics: config.metrics.clone(),
+            },
         };
+        self.validate_hooks(&resources, &stop).await?;
         self.validate_http(&resources, &stop).await?;
+        resources.agents.register_configured(config).await?;
         let capacity = config
             .http_servers
             .iter()
@@ -185,7 +215,12 @@ impl PreparedRuntime {
     }
 
     pub fn volumes(&self) -> Volumes {
-        self.resources.volumes.clone()
+        self.resources.shared.volumes.clone()
+    }
+
+    /// Keep a handle before calling run to revoke grants on a live runtime.
+    pub fn access_manager(&self) -> Arc<AccessManager> {
+        self.runtime.config.access.clone()
     }
 
     pub fn dispatcher(&self) -> http::Dispatcher {
@@ -193,13 +228,39 @@ impl PreparedRuntime {
     }
 
     pub async fn run(self, mut stop: watch::Receiver<bool>) -> Result<()> {
+        let tools = self.runtime.config.tools.clone();
+        // Both controller loss and worker failure must wake the same JS waiters.
+        let (shutdown, signal) = watch::channel(false);
+        let mut run = Box::pin(self.run_inner(signal, &shutdown));
+        let result = tokio::select! {
+            biased;
+            changed = stop.wait_for(|v| *v) => {
+                let controller = changed.map(drop).context("stop signal disconnected");
+                shutdown.send_replace(true);
+                run.await.and(controller)
+            }
+            result = &mut run => result,
+        };
+        tools::shutdown(&tools).await;
+        result
+    }
+
+    async fn run_inner(
+        self,
+        mut stop: watch::Receiver<bool>,
+        shutdown: &watch::Sender<bool>,
+    ) -> Result<()> {
         let Self {
             processors: _processors,
-            runtime,
+            mut runtime,
             resources,
             dispatcher: _dispatcher,
             mut requests,
         } = self;
+        let (sender, notices) = tokio::sync::mpsc::channel(64);
+        let sender = Rc::new(sender);
+        runtime.call_notifications = Rc::downgrade(&sender);
+        resources.agents.store.borrow_mut().notifications = runtime.call_notifications.clone();
         let config = &runtime.config;
         let mut handlers = FuturesUnordered::new();
         let (stop_handlers, handler_signal) = watch::channel(false);
@@ -215,40 +276,123 @@ impl PreparedRuntime {
             ));
         }
         let mut scheduler = Scheduler::new(config, Instant::now());
+        let mut initial = Vec::new();
+        if resources.agents.persists_records() {
+            initial = scheduler.poll(Instant::now());
+            resources.agents.restore_records(config, &initial)?;
+            resources
+                .agents
+                .restore_database_queue(config, &initial)
+                .await?;
+            resources.agents.save_restored_agents().await?;
+            resources.agents.clean_artifacts(None).await;
+        }
+        let (mut pool, mut registry_queue) = pool::Pool::start(&runtime, &resources)?;
         let mut active = FuturesUnordered::new();
-        let mut failure = None;
-        let mut graphs = resources.signals.active();
-        loop {
-            if *stop.borrow() {
-                drop(pipes);
-                resources.signals.stop_all().await;
-                stop_handlers.send_replace(true);
-                let stopping = scheduler.shutdown();
-                debug!(?stopping, "Stopping instances");
-                while let Some((_id, _, result)) = active.next().await {
-                    if let Err(error) = result {
-                        failure.get_or_insert(error);
-                    }
+        let (notifications, worker) = executor::hooks::queue();
+        let call_worker = runtime.observe_calls(notices, &resources, stop.clone());
+        let worker = async move {
+            tokio::join!(worker, call_worker);
+        };
+        tokio::pin!(worker);
+        // A beforeStart hook may synchronously request a durable agent or context.
+        let started = {
+            let startup = resources
+                .agents
+                .start_configured(&runtime, &resources, &stop);
+            tokio::pin!(startup);
+            loop {
+                tokio::select! {
+                    result = &mut startup => break result,
+                    () = async { registry_queue.as_mut().unwrap().step().await }, if registry_queue.is_some() => {}
                 }
-                while handlers.next().await.is_some() {}
-                return failure.map_or(Ok(()), Err);
             }
-            for instance in scheduler.poll(Instant::now()) {
+        };
+        if let Err(error) = started {
+            if let Some(queue) = registry_queue {
+                queue.shutdown().await;
+            }
+            resources.agents.shutdown();
+            let disposed = resources.agents.record_disposals().await;
+            drop(notifications);
+            drop(sender);
+            worker.await;
+            disposed?;
+            return Err(error);
+        }
+        // Save task checkpoints before a stopped JS hook can be mistaken for a denial.
+        let mut agents = Box::pin(runtime.run_agents(&resources, handler_signal.clone()));
+        let disposals = resources.agents.record_disposals();
+        tokio::pin!(disposals);
+        let mut disposal_failed = false;
+        let mut failure = None;
+        let mut graphs = resources.shared.signals.active();
+        let mut closed = pool.closed_workers();
+        let stopping = loop {
+            if *stop.borrow() {
+                break true;
+            }
+            let launches = scheduler.poll(Instant::now());
+            for instance in &launches {
+                resources
+                    .agents
+                    .track_persistent_group(&config.groups[&instance.group_id], instance.id);
+            }
+            for instance in initial.drain(..).chain(launches) {
                 let group = &config.groups[&instance.group_id];
                 let stop = stop.clone();
-                let access = ChannelAccess {
-                    id: instance.id,
-                    channels: runtime.published_channels.clone(),
-                };
-                let resources = resources.clone();
+                let mut resources = resources.clone();
+                resources.execution = execution::ExecutionContext::root(
+                    config.access.instance(&group.id, instance.id),
+                );
                 let metrics = config.metrics.instances.get(&group.id);
+                let notifications = notifications.clone();
+                let pool = &pool;
+                let runtime = &runtime;
                 active.push(async move {
                     let mut run = metrics.map(|m| m.start());
                     info!(id = ?instance.id, group = %group.id, "Starting instance");
                     let result = async {
-                        Executor::new(&config.module_dir, group, stop, access, resources)?
-                            .run()
-                            .await
+                        use executor::hooks::Point;
+                        let check = runtime
+                            .run_hooks(
+                                Point::BeforeStart,
+                                &instance,
+                                &resources,
+                                &stop,
+                                &notifications,
+                            )
+                            .await;
+                        if *stop.borrow() {
+                            return Ok(ExitReason::Stopped);
+                        }
+                        check?;
+                        let after_ready = runtime.run_hooks(
+                            Point::AfterReady,
+                            &instance,
+                            &resources,
+                            &stop,
+                            &notifications,
+                        );
+                        let observe = config.instance_hooks.get(&group.id).is_some_and(|hooks| {
+                            hooks.iter().any(|hook| hook.point == Point::AfterReady)
+                        });
+                        let calls = config.instance_tools.get(&group.id).map(|selected| {
+                            runtime.tool_calls(
+                                tools::Selection::Instance(selected.clone()),
+                                &resources,
+                                &stop,
+                            )
+                        });
+                        pool.run(
+                            group,
+                            instance.id,
+                            resources.execution.clone(),
+                            stop.clone(),
+                            calls,
+                            observe.then(|| after_ready.boxed_local()),
+                        )
+                        .await
                     }
                     .await
                     .with_context(|| {
@@ -272,29 +416,50 @@ impl PreparedRuntime {
             let deadline = scheduler.next_start();
             if active.is_empty()
                 && deadline.is_none()
-                && ((config.http_servers.is_empty()
+                && ((config.agents.is_empty()
+                    && config.http_servers.is_empty()
                     && pipes.is_empty()
                     && graphs.as_ref().is_none_or(|rx| *rx.borrow() == 0))
                     || failure.is_some())
             {
-                resources.signals.stop_all().await;
-                stop_handlers.send_replace(true);
-                while handlers.next().await.is_some() {}
-                return failure.map_or(Ok(()), Err);
+                break false;
             }
             tokio::select! {
+                Some(worker) = closed.next() => {
+                    failure = Some(anyhow::Error::msg(worker));
+                    break true;
+                }
+                () = async { registry_queue.as_mut().unwrap().step().await }, if registry_queue.is_some() => {}
+                result = &mut disposals => {
+                    disposal_failed = true;
+                    failure = result.err();
+                    break true;
+                }
+                () = &mut agents => unreachable!("agent scheduler exited"),
+                () = &mut worker => unreachable!("notification sender still alive"),
                 changed = async { graphs.as_mut().unwrap().changed().await }, if graphs.is_some() => {
-                    changed.context("signal graph controller disconnected")?;
+                    if let Err(err) = changed.context("signal graph controller disconnected") {
+                        failure = Some(err);
+                        break true;
+                    }
                 }
                 Some(()) = pipes.next(), if !pipes.is_empty() => {}
                 Some(request) = requests.recv() => {
                     handlers.push(runtime.handle_http(request, &resources, handler_signal.clone()));
                 }
                 Some(()) = handlers.next(), if !handlers.is_empty() => {}
-                changed = stop.changed() => { changed.context("stop signal disconnected")?; }
+                _ = stop.changed() => {}
                 () = async { if let Some(at) = deadline { tokio::time::sleep_until(at.into()).await; } }, if deadline.is_some() => {}
                 Some((id, metrics, result)) = active.next(), if !active.is_empty() => {
+                    // A lost worker may already have committed effects for several instances.
+                    if *stop.borrow() || result.as_ref().is_err_and(|e| e.is::<pool::WorkerLost>()) {
+                        if let Err(err) = result {
+                            failure = Some(err);
+                        }
+                        break true;
+                    }
                     let reason = result.as_ref().copied().unwrap_or(ExitReason::Failed);
+                    resources.agents.instance_exit(&format!("instance:{}", id.0));
                     let retry = scheduler.on_exit(id, reason, Instant::now());
                     if retry && let Some(metrics) = metrics { metrics.restart(); }
                     match result {
@@ -306,6 +471,44 @@ impl PreparedRuntime {
                     }
                 }
             }
+        };
+        drop(closed);
+        let running = scheduler.shutdown();
+        debug!(?running, "Stopping instances");
+        drop(requests);
+        if stopping {
+            shutdown.send_replace(true);
         }
+        // Release tree usage locks held by interrupted model turns before draining writes.
+        drop(agents);
+        if let Some(queue) = registry_queue {
+            queue.shutdown().await;
+        }
+        resources.agents.shutdown();
+        if !disposal_failed && let Err(error) = disposals.await {
+            failure.get_or_insert(error);
+        }
+        drop(pipes);
+        resources.shared.signals.stop_all().await;
+        stop_handlers.send_replace(true);
+        while let Some((_id, _, result)) = active.next().await {
+            if let Err(error) = result {
+                failure.get_or_insert(error);
+            }
+        }
+        drop(active);
+        while handlers.next().await.is_some() {}
+        drop(notifications);
+        drop(sender);
+        if !stopping {
+            worker.await;
+        } else if tokio::time::timeout(std::time::Duration::from_secs(5), worker)
+            .await
+            .is_err()
+        {
+            tracing::warn!("agent cleanup hooks timed out");
+        }
+        let joined = pool.join();
+        failure.map_or(joined, Err)
     }
 }

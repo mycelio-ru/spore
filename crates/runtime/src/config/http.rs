@@ -1,3 +1,10 @@
+mod a2a;
+use crate::access::{Access, AccessManager};
+pub use a2a::A2aRoute;
+pub(super) use a2a::Exposure;
+pub(crate) use a2a::{ArtifactLinks, Publication};
+use spore_http::http::HeaderMap;
+use subtle::ConstantTimeEq;
 mod client;
 pub use client::HttpClient;
 pub(super) use client::clients;
@@ -19,6 +26,63 @@ use std::{
 };
 use toml::Table;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Client {
+    principal: String,
+    token: String,
+}
+
+pub struct Clients(Vec<(String, Access)>);
+
+impl Clients {
+    fn resolve(items: Vec<Client>, access: &AccessManager, kind: &str) -> Result<Self> {
+        let mut clients = Vec::new();
+        for Client { principal, token } in items {
+            ensure!(
+                !token.is_empty()
+                    && token.bytes().all(|b| b.is_ascii_graphic())
+                    && !clients.iter().any(|(s, _)| s == &token),
+                "invalid or duplicate {kind} token"
+            );
+            clients.push((
+                token,
+                access
+                    .principal(&principal)
+                    .with_context(|| format!("unknown principal '{principal}'"))?,
+            ));
+        }
+        ensure!(!clients.is_empty(), "{kind} publication requires clients");
+        Ok(Self(clients))
+    }
+
+    pub(crate) fn authenticate(&self, headers: &HeaderMap) -> Option<&Access> {
+        let mut values = headers.get_all("authorization").iter();
+        let (scheme, token) = values.next()?.to_str().ok()?.split_once(' ')?;
+        if values.next().is_some() || !scheme.eq_ignore_ascii_case("bearer") {
+            return None;
+        }
+        self.0.iter().find_map(|(secret, access)| {
+            bool::from(secret.as_bytes().ct_eq(token.as_bytes())).then_some(access)
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Mcp {
+    id: String,
+    http_server: String,
+    path: String,
+    tools: Vec<String>,
+    clients: Vec<Client>,
+}
+
+pub struct McpRoute {
+    pub(crate) tools: Arc<std::collections::BTreeSet<String>>,
+    pub(crate) clients: Clients,
+}
+
 pub struct HttpServer {
     pub id: String,
     pub listen: SocketAddr,
@@ -30,6 +94,8 @@ pub struct HttpServer {
 
 #[derive(Default)]
 pub struct PathRoutes {
+    pub a2a: Option<A2aRoute>,
+    pub mcp: Option<McpRoute>,
     pub endpoints: Vec<Endpoint>,
     pub websocket: Option<WebSocket>,
     pub openapi: Option<Format>,
@@ -55,16 +121,26 @@ pub struct Endpoint {
     pub path: String,
     pub handler: String,
     pub limits: RequestLimits,
+    pub clients: Option<Clients>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct WebSocketDeclaration {
+    path: String,
+    handler: String,
+    clients: Option<Vec<Client>>,
+    #[serde(default = "sessions")]
+    max_sessions: usize,
+    #[serde(default = "message_bytes")]
+    max_message_bytes: usize,
+}
+
 pub struct WebSocket {
     pub path: String,
     pub handler: String,
-    #[serde(default = "sessions")]
+    pub clients: Option<Clients>,
     pub max_sessions: usize,
-    #[serde(default = "message_bytes")]
     pub max_message_bytes: usize,
 }
 
@@ -136,6 +212,7 @@ struct ServerDeclaration {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EndpointDeclaration {
+    clients: Option<Vec<Client>>,
     method: String,
     path: String,
     handler: String,
@@ -210,6 +287,10 @@ pub(super) fn servers(
     entries: Vec<Table>,
     modules: &BTreeMap<String, Arc<Module>>,
     volumes: &BTreeMap<String, FsVolume>,
+    agents: &mut BTreeMap<String, super::AgentConfig>,
+    access: &AccessManager,
+    publications: Vec<Mcp>,
+    tools: &crate::tools::Registry,
 ) -> Result<Vec<Arc<HttpServer>>> {
     let mut ids = HashSet::new();
     let mut servers = Vec::new();
@@ -219,11 +300,63 @@ pub(super) fn servers(
         let id = config.id.clone();
         ensure!(ids.insert(id.clone()), "duplicate http-server '{id}'");
         let server = config
-            .resolve(modules, volumes)
+            .resolve(modules, volumes, access)
             .with_context(|| format!("http-server '{id}'"))?;
-        servers.push(Arc::new(server));
+        servers.push(server);
     }
-    Ok(servers)
+    for (id, agent) in agents {
+        for expose in std::mem::take(&mut agent.expose) {
+            expose
+                .register(&mut servers, id, agent, access)
+                .with_context(|| format!("agent '{id}' expose"))?;
+        }
+    }
+    ids.clear();
+    for Mcp {
+        id,
+        http_server,
+        path,
+        tools: names,
+        clients,
+    } in publications
+    {
+        ensure!(
+            !id.trim().is_empty() && ids.insert(id.clone()),
+            "empty or duplicate mcp id '{id}'"
+        );
+        let server = servers
+            .iter_mut()
+            .find(|s| s.id == http_server)
+            .with_context(|| format!("unknown http-server '{http_server}' for mcp '{id}'"))?;
+        route_key(&path, false)?;
+        ensure!(
+            !server.routes.keys().any(|key| covers(key, &path))
+                && !server.mounts.keys().any(|key| path
+                    .strip_prefix(key)
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))),
+            "MCP route conflicts with '{path}'"
+        );
+        ensure!(!names.is_empty(), "mcp '{id}' requires tools");
+        crate::tools::validate_names(
+            &names,
+            |name| tools.contains_key(name),
+            &format!("mcp '{id}'"),
+        )?;
+        for name in &names {
+            let schema = tools[name]
+                .publication_schema()
+                .with_context(|| format!("MCP tool '{name}'"))?;
+            ensure!(
+                schema.get("type").is_none_or(|t| t == "object"),
+                "MCP tool '{name}' requires object arguments"
+            );
+        }
+        server.routes.entry(path).or_default().mcp = Some(McpRoute {
+            tools: Arc::new(names.into_iter().collect()),
+            clients: Clients::resolve(clients, access, "MCP")?,
+        });
+    }
+    Ok(servers.into_iter().map(Arc::new).collect())
 }
 
 impl ServerDeclaration {
@@ -231,6 +364,7 @@ impl ServerDeclaration {
         self,
         modules: &BTreeMap<String, Arc<Module>>,
         volumes: &BTreeMap<String, FsVolume>,
+        access: &AccessManager,
     ) -> Result<HttpServer> {
         let defaults = Limits::default();
         let limits = Limits {
@@ -255,17 +389,33 @@ impl ServerDeclaration {
                     .with_context(|| format!("unknown module '{name}'"))
             })
             .transpose()?;
+        if let Some(module) = &module {
+            use crate::module::Capability;
+            ensure!(
+                self.endpoint.is_empty() && self.websocket.is_empty()
+                    || module.js.enabled(Capability::Bytes),
+                "HTTP handlers require JS capability bytes"
+            );
+            ensure!(
+                self.websocket.is_empty() || module.js.enabled(Capability::Websocket),
+                "WebSocket handlers require JS capability websocket"
+            );
+        }
         let mut routes: BTreeMap<String, PathRoutes> = BTreeMap::new();
         for table in self.endpoint {
             decode::<EndpointDeclaration>(table, "http-server.endpoint")?.register(
                 &mut routes,
                 module.is_some(),
                 limits,
+                access,
             )?;
         }
         for table in self.websocket {
-            decode::<WebSocket>(table, "http-server.websocket")?
-                .register(&mut routes, module.is_some())?;
+            decode::<WebSocketDeclaration>(table, "http-server.websocket")?.register(
+                &mut routes,
+                module.is_some(),
+                access,
+            )?;
         }
         let mut mounts = BTreeMap::new();
         for table in self.mounts {
@@ -312,6 +462,7 @@ impl EndpointDeclaration {
         routes: &mut BTreeMap<String, PathRoutes>,
         has_module: bool,
         limits: Limits,
+        access: &AccessManager,
     ) -> Result<()> {
         ensure!(has_module, "endpoint '{}' requires module", self.path);
         ensure!(
@@ -360,13 +511,22 @@ impl EndpointDeclaration {
             path: self.path,
             handler: self.handler,
             limits: policy,
+            clients: self
+                .clients
+                .map(|list| Clients::resolve(list, access, "HTTP"))
+                .transpose()?,
         });
         Ok(())
     }
 }
 
-impl WebSocket {
-    fn register(self, routes: &mut BTreeMap<String, PathRoutes>, has_module: bool) -> Result<()> {
+impl WebSocketDeclaration {
+    fn register(
+        self,
+        routes: &mut BTreeMap<String, PathRoutes>,
+        has_module: bool,
+        access: &AccessManager,
+    ) -> Result<()> {
         ensure!(has_module, "websocket '{}' requires module", self.path);
         ensure!(
             !self.handler.trim().is_empty(),
@@ -385,7 +545,16 @@ impl WebSocket {
             "duplicate websocket '{}'",
             self.path
         );
-        group.websocket = Some(self);
+        group.websocket = Some(WebSocket {
+            path: self.path,
+            handler: self.handler,
+            clients: self
+                .clients
+                .map(|list| Clients::resolve(list, access, "WebSocket"))
+                .transpose()?,
+            max_sessions: self.max_sessions,
+            max_message_bytes: self.max_message_bytes,
+        });
         Ok(())
     }
 }

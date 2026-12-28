@@ -144,6 +144,7 @@ fn write(
                 .ok_or_else(|| invalid("expected database write"))?;
             (w.scope.clone(), w.target.clone(), w.operation)
         };
+        scope.require(ctx, "write")?;
         let data = value::input(args.get_or_undefined(0), ctx)?;
         let one = single(&target) || matches!(op, Operation::Create);
         let resource = resource(target)?;
@@ -240,6 +241,7 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
             NativeFunction::from_copy_closure(move |t, a, c| {
                 prepare_promise(c, |c| {
                     let scope = scope(t)?;
+                    scope.require(c, if delete { "write" } else { "read" })?;
                     let target = resource(target(a.get_or_undefined(0), c)?)?;
                     let one = target.is_single_recordid();
                     Ok(JsPromise::from_async_fn(
@@ -273,6 +275,8 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
         4,
         NativeFunction::from_fn_ptr(|t, a, c| {
             prepare_promise(c, |c| {
+                let scope = scope(t)?;
+                scope.require(c, "write")?;
                 let mut params = Object::new();
                 for (i, key) in [(0, "source"), (2, "destination")] {
                     let v = value::input(a.get_or_undefined(i), c)?;
@@ -284,7 +288,7 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
                 params.insert("edge", target(a.get_or_undefined(1), c)?);
                 params.insert("data", value::options(a.get_or_undefined(3), c)?);
                 Ok(run(
-                    scope(t)?,
+                    scope,
                     "RELATE ONLY $source->$edge->$destination CONTENT $data",
                     params,
                     c,

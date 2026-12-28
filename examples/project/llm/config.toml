@@ -1,0 +1,50 @@
+[logging]
+level = "info"
+
+[access]
+mode = "strict"
+
+[[model]]
+id = "assistant"
+engine = "openai-chat"
+base_url = "http://127.0.0.1:8001/v1/"
+model = "Qwen"
+max_context_tokens = 4096
+
+[[module]]
+name = "inventory"
+entrypoint = "inventory.js"
+[module.js]
+capabilities = []
+
+[[tool]]
+id = "check_stock"
+module = "inventory"
+handler = "checkStock"
+description = "Return the current quantity in stock for the given SKU."
+[tool.input_schema]
+type = "object"
+properties = { sku = { type = "string", enum = ["A-17"] } }
+required = ["sku"]
+additionalProperties = false
+
+[[module]]
+name = "app"
+entrypoint = "main.js"
+[module.js]
+capabilities = ["model", "tool", "console"]
+
+[[instance]]
+id = "app"
+module = "app"
+tools = ["check_stock"]
+[[instance.access.model]]
+id = "assistant"
+actions = ["run"]
+[[instance.access.tool]]
+id = "check_stock"
+actions = ["view", "call"]
+[[instance.scheduler]]
+min = 1
+max = 1
+restart = { policy = "never" }

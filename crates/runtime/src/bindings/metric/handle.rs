@@ -5,6 +5,7 @@ use prometheus::core::{Atomic, GenericCounter, GenericGauge, Number};
 
 #[derive(Clone, Trace, Finalize, JsData)]
 struct Handle {
+    registry: Option<String>,
     #[unsafe_ignore_trace]
     family: Stored,
     #[unsafe_ignore_trace]
@@ -19,6 +20,19 @@ fn handle(value: &JsValue) -> JsResult<Handle> {
                 .map(|handle_data| handle_data.clone())
         })
         .ok_or_else(|| invalid("expected a metric handle"))
+}
+
+// Re-registering a shared family elsewhere would expose it through gather().
+pub(super) fn check_transfer(
+    value: &JsValue,
+    destination: Option<&str>,
+    ctx: &mut Context,
+) -> JsResult<()> {
+    let h = handle(value)?;
+    if h.registry.as_deref() != destination {
+        require(h.registry.as_deref(), "read", ctx)?;
+    }
+    Ok(())
 }
 
 pub(super) fn family(value: &JsValue) -> JsResult<Stored> {
@@ -118,13 +132,25 @@ fn gauge<P: Atomic>(
     Ok(())
 }
 
-pub(super) fn collector(family: Stored, ctx: &mut Context) -> JsResult<JsValue> {
+pub(super) fn collector(
+    family: Stored,
+    registry: Option<String>,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
     let series = if family.0.definition.labels.is_empty() {
         Some(family.0.child(&[]).map_err(|e| error("metric", e))?)
     } else {
         None
     };
-    Ok(object(Handle { family, series }, true, ctx))
+    Ok(object(
+        Handle {
+            family,
+            series,
+            registry,
+        },
+        true,
+        ctx,
+    ))
 }
 
 fn object(handle_data: Handle, is_collector: bool, ctx: &mut Context) -> JsValue {
@@ -172,6 +198,7 @@ fn object(handle_data: Handle, is_collector: bool, ctx: &mut Context) -> JsValue
         obj.function(
             NativeFunction::from_fn_ptr(|this, args, ctx| {
                 let h = handle(this)?;
+                require(h.registry.as_deref(), "write", ctx)?;
                 local::create(
                     h.family.clone(),
                     h.series.clone(),
@@ -197,8 +224,14 @@ fn object(handle_data: Handle, is_collector: bool, ctx: &mut Context) -> JsValue
         );
         obj.function(
             NativeFunction::from_fn_ptr(|this, _, ctx| {
+                if let Err(e) = require(handle(this)?.registry.as_deref(), "read", ctx) {
+                    return Ok(JsPromise::reject(e, ctx)?.into());
+                }
                 let family_ref = family(this)?;
                 let result = snapshot::families(vec![family_ref.0.snapshot()], ctx)?;
+                if let Err(e) = require(handle(this)?.registry.as_deref(), "read", ctx) {
+                    return Ok(JsPromise::reject(e, ctx)?.into());
+                }
                 Ok(JsPromise::resolve(result, ctx)?.into())
             }),
             js_string!("collect"),
@@ -214,6 +247,11 @@ fn operate(
     value: &JsValue,
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
+    let action = match method {
+        "get" | "snapshot" | "getSampleSum" | "getSampleCount" => "read",
+        _ => "write",
+    };
+    require(handle_data.registry.as_deref(), action, ctx)?;
     let family_ref = &handle_data.family.0;
     let Some(series) = handle_data.series.as_deref() else {
         match method {
@@ -227,6 +265,7 @@ fn operate(
                     .map_err(|e| error("labels", e))?;
                 return Ok(object(
                     Handle {
+                        registry: handle_data.registry.clone(),
                         family: handle_data.family.clone(),
                         series: Some(child),
                     },

@@ -33,6 +33,9 @@ fn connection_config(options: &Object) -> JsResult<Config> {
 
 fn connect(existing: Option<Client>, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     prepare_promise(ctx, |ctx| {
+        if !access::policy(ctx).dynamic_database() {
+            access::denied(ctx)?;
+        }
         let url = crate::config::parse_endpoint(&string(args.get_or_undefined(0))?)
             .map_err(|_| invalid("expected HTTP or WebSocket endpoint without credentials"))?;
         let options = value::options(args.get_or_undefined(1), ctx)?;
@@ -80,7 +83,7 @@ fn connect(existing: Option<Client>, args: &[JsValue], ctx: &mut Context) -> JsR
 
 pub(super) fn session(t: &JsValue) -> JsResult<Scope> {
     let scope = scope(t)?;
-    if scope.transactional {
+    if scope.transaction_action.is_some() {
         return Err(invalid("expected database session"));
     }
     Ok(scope)
@@ -239,10 +242,10 @@ impl Call {
 }
 
 fn fresh() -> Client {
-    let mut client = Client::new(
+    let mut client = Client::from_scope(Scope::new(
         Arc::new(Database::init(Default::default())),
         Default::default(),
-    );
+    ));
     client.owns_connection = true;
     client
 }
@@ -268,10 +271,14 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
         0,
         NativeFunction::from_async_fn(async |t, _, c| {
             let scope = session(t)?;
+            scope.require(&mut c.borrow_mut(), "manage")?;
             let lease = scope.lease().await?;
             let db = scope.db.with_client(lease.client().clone());
             Ok(Client::from_data(
-                Client::new(Arc::new(db), scope.metrics.clone()),
+                Client::from_scope(Scope {
+                    id: scope.id.clone(),
+                    ..Scope::new(Arc::new(db), scope.metrics.clone())
+                }),
                 &mut c.borrow_mut(),
             )?
             .into())
@@ -322,6 +329,13 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
             NativeFunction::from_copy_closure(move |t, a, c| {
                 prepare_promise(c, |c| {
                     let db = session(t)?;
+                    db.require(
+                        c,
+                        match name {
+                            "health" | "version" | "waitFor" => "read",
+                            _ => "manage",
+                        },
+                    )?;
                     let call = Call::parse(name, a, c)?;
                     Ok(JsPromise::from_async_fn(
                         async move |ctx| {

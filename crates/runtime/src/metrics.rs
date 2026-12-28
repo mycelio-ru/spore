@@ -318,11 +318,11 @@ impl Entity {
     fn groups(self) -> (&'static [&'static str], &'static [&'static str]) {
         match self {
             Self::Database => (&["open", "requests"], &["statements"]),
-            Self::Instance => (&["lifecycle", "restarts"], &["duration"]),
+            Self::Instance => (&["lifecycle", "restarts"], &["duration", "hooks"]),
             Self::Channel => (&["buffer", "traffic", "pending"], &["wait", "residence"]),
             Self::Model => (&["inference"], &["queue"]),
             Self::Volume => (&["io"], &["timing"]),
-            Self::Module => (&["parse"], &["timing"]),
+            Self::Module => (&["parse"], &["timing", "contexts"]),
         }
     }
 }

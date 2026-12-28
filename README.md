@@ -17,4 +17,10 @@ MediaMTX доступен на `127.0.0.1:8554`, SurrealDB — на `127.0.0.1:8
 docker compose --profile camera up -d
 ```
 
-Для остановки всех трёх сервисов выполните `docker compose --profile camera down`. Для отдельного запуска примера используйте Compose-файл из его каталога.
+Для остановки MediaMTX, SurrealDB и камеры выполните `docker compose --profile camera down`. Для отдельного запуска примера используйте Compose-файл из его каталога.
+
+Для [агента из JS](examples/project/agent/README.md) и [примеров с инструментом](examples/project/llm/README.md) запустите из каталога `examples` отдельный сервис профиля `llm`. [vLLM на CPU x86-64](https://docs.vllm.ai/en/stable/getting_started/installation/cpu/) обслуживает Qwen на `127.0.0.1:8001`. При первом запуске скачиваются образ и веса модели.
+
+```sh
+docker compose up -d --wait vllm
+```

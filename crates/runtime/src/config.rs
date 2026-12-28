@@ -1,5 +1,8 @@
+mod agent;
+pub use agent::AgentConfig;
 mod database;
 pub mod http;
+pub(crate) mod memory;
 mod model;
 mod pipe;
 pub(crate) mod signal;
@@ -9,6 +12,7 @@ pub(crate) use database::parse_endpoint;
 pub use database::{DatabaseAuthEnv, DatabaseConfig, DatabaseMode};
 pub use model::{ModelConfig, ModelEngine, ModelProvider};
 
+use crate::access;
 use crate::instance::{InstanceGroup, Scale};
 use crate::metrics::{Binding, Entity, MetricCatalog, SystemConfig};
 use crate::module::Module;
@@ -22,6 +26,11 @@ use std::sync::Arc;
 
 #[derive(Default, Deserialize)]
 struct RuntimeSettings {
+    embedding_model: Option<String>,
+    database: Option<toml::Value>,
+    instance_threads: Option<std::num::NonZeroU32>,
+    max_temporary_agents: Option<usize>,
+    artifact_volume: Option<String>,
     #[serde(default)]
     module_dir: PathBuf,
 }
@@ -36,6 +45,16 @@ struct ModuleDeclaration {
 
 #[derive(Deserialize)]
 struct GroupConfig {
+    #[serde(default)]
+    tools: Vec<String>,
+    #[serde(default)]
+    hooks: crate::executor::hooks::InstanceHooks,
+    #[serde(default)]
+    js: crate::module::JsOptions,
+    #[serde(default)]
+    roles: Vec<String>,
+    #[serde(default)]
+    access: access::Grants,
     #[serde(default)]
     metrics: Vec<Binding>,
     id: String,
@@ -57,6 +76,10 @@ struct SchedulerConfig {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct ConfigFile {
+    access: access::Settings,
+    agent: Vec<agent::Declaration>,
+    role: Vec<access::Role>,
+    principal: Vec<access::Principal>,
     runtime: RuntimeSettings,
     module: Vec<ModuleDeclaration>,
     system: SystemConfig,
@@ -77,7 +100,10 @@ pub struct ConfigFile {
     signal_graphs: Vec<signal::Declaration>,
     pipe: Vec<pipe::Declaration>,
     volume: Vec<VolumeConfig>,
+    memory: Vec<memory::Declaration>,
     model: Vec<model::ModelDeclaration>,
+    tool: Vec<crate::tools::Declaration>,
+    mcp: Vec<http::Mcp>,
     database: Option<toml::Value>,
     #[serde(rename = "http-server")]
     http_servers: Vec<toml::Table>,
@@ -163,11 +189,20 @@ pub struct FsVolume {
 }
 
 pub struct Config {
+    pub instance_threads: Option<std::num::NonZeroU32>,
+    pub max_temporary_agents: usize,
+    pub agents: BTreeMap<String, AgentConfig>,
+    pub(crate) tools: Arc<crate::tools::Registry>,
+    pub(crate) instance_tools: BTreeMap<String, Arc<std::collections::BTreeSet<String>>>,
+    pub(crate) access: Arc<access::AccessManager>,
     pub(crate) config_dir: PathBuf,
     pub http_servers: Vec<Arc<http::HttpServer>>,
     pub http_clients: BTreeMap<String, http::HttpClient>,
     pub metrics: Arc<MetricCatalog>,
+    pub(crate) system_database: Option<DatabaseConfig>,
     pub databases: BTreeMap<String, DatabaseConfig>,
+    pub(crate) memories: Arc<BTreeMap<String, memory::Declaration>>,
+    pub(crate) embedding_model: Option<String>,
     pub models: BTreeMap<String, ModelConfig>,
     pub volumes: BTreeMap<String, FsVolume>,
     pub signal_processors: BTreeMap<String, SignalProcessorConfig>,
@@ -178,6 +213,7 @@ pub struct Config {
     pub module_dir: PathBuf,
     pub modules: BTreeMap<String, Arc<Module>>,
     pub groups: BTreeMap<String, InstanceGroup>,
+    pub(crate) instance_hooks: BTreeMap<String, Vec<crate::executor::hooks::Hook>>,
     pub channels: BTreeMap<String, ChannelConfig>,
     pub(crate) pipes: BTreeMap<String, Vec<String>>,
 }
@@ -199,6 +235,7 @@ impl ConfigFile {
         let mut modules = BTreeMap::new();
         for declaration in self.module {
             let mut module = declaration.module;
+            module.js = crate::module::JsOptions::default().narrow(module.js)?;
             metrics.bind(Entity::Module, &module.name, declaration.metrics)?;
             ensure!(
                 !module.entrypoint.as_os_str().is_empty(),
@@ -214,8 +251,12 @@ impl ConfigFile {
             modules.insert(module.name.clone(), Arc::new(module));
         }
 
+        let mut instance_tools = BTreeMap::new();
         let mut groups = BTreeMap::new();
+        let mut instance_hooks = BTreeMap::new();
+        let mut assignments = Vec::new();
         for group in self.instance {
+            assignments.push((group.id.clone(), group.roles, group.access));
             let id = group.id;
             metrics.bind(Entity::Instance, &id, group.metrics)?;
             ensure!(!groups.contains_key(&id), "duplicate instance group '{id}'");
@@ -244,17 +285,43 @@ impl ConfigFile {
                 );
                 vars.insert(key, value);
             }
+            let js = module.js.narrow(group.js)?;
+            if !group.tools.is_empty() {
+                ensure!(
+                    js.enabled(crate::module::Capability::Tool),
+                    "group '{id}' requires tool capability"
+                );
+                instance_tools.insert(id.clone(), group.tools);
+            }
+            let hooks = group.hooks.resolve(&modules)?;
+            if !hooks.is_empty() {
+                instance_hooks.insert(id.clone(), hooks);
+            }
             groups.insert(
                 id.clone(),
                 InstanceGroup {
                     id,
                     module: Arc::clone(module),
+                    js,
                     vars,
                     scale,
                     restart,
                 },
             );
         }
+        let http_clients = http::clients(self.http_clients)?;
+        let tools = crate::tools::resolve(self.tool, &modules, &groups, &http_clients, config_dir)?;
+        let instance_tools = instance_tools
+            .into_iter()
+            .map(|(group, ids)| {
+                crate::tools::validate_names(
+                    &ids,
+                    |id| tools.contains_key(id),
+                    &format!("group '{group}'"),
+                )?;
+                Ok((group, Arc::new(ids.into_iter().collect())))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
         let mut channels = BTreeMap::new();
         let mut declared = BTreeMap::new();
         for channel in self.channel {
@@ -341,22 +408,106 @@ impl ConfigFile {
             &pipes,
         )?;
         pipe::resolve_types(&mut channels, &declared, &pipes, &signal_graphs)?;
+        let system_database = self
+            .runtime
+            .database
+            .map(database::system)
+            .transpose()
+            .map_err(|error| anyhow::anyhow!("runtime.database: {error}"))?;
+        let databases = database::resolve(self.database, config_dir, &mut metrics)?;
+        let models = model::resolve(self.model, config_dir, &http_clients, &mut metrics)?;
+        if let Some(id) = &self.runtime.embedding_model {
+            ensure!(
+                matches!(models.get(id), Some(ModelConfig::OpenAiEmbeddings(_))),
+                "runtime.embedding_model requires an openai-embeddings model, got '{id}'"
+            );
+        }
+        let memories = memory::resolve(self.memory, &models, system_database.is_some())?;
+        let mut agent_assignments = Vec::new();
+        let mut agents = agent::resolve(
+            self.agent,
+            &models,
+            &http_clients,
+            &tools,
+            &modules,
+            &volumes,
+            &databases,
+            self.runtime.artifact_volume,
+            &mut agent_assignments,
+        )?;
+        let access = access::AccessManager::resolve(
+            self.access,
+            self.role,
+            self.principal,
+            assignments,
+            agent_assignments,
+            |kind, id| match kind {
+                "agent" => agents.contains_key(id),
+                "volume" => volumes.contains_key(id),
+                "tool" => crate::tools::builtin(id).is_some() || tools.contains_key(id),
+                "model" => models.contains_key(id),
+                "memory" => memories.contains_key(id),
+                "channel" => channels.contains_key(id),
+                "database" => databases.contains_key(id),
+                "metric" => metrics.get(id).is_some(),
+                "http-client" => http_clients.contains_key(id),
+                _ => false,
+            },
+        )?;
+        for (id, agent) in &agents {
+            if let Some(remote) = &agent.a2a {
+                if let Some(client) = &remote.http_client {
+                    ensure!(
+                        access.agent(id).permitted("http-client", client, "request"),
+                        "agent '{id}' lacks request permission for http-client '{client}'"
+                    );
+                }
+                continue;
+            }
+            if !agent.memory.is_empty() {
+                memory::validate(id, &agent.memory, &memories, &access.agent(id))?;
+            }
+            ensure!(
+                access.agent(id).permitted("model", &agent.model, "run"),
+                "agent '{id}' lacks run permission for model '{}'",
+                agent.model
+            );
+        }
+        let http_servers = http::servers(
+            self.http_servers,
+            &modules,
+            &volumes,
+            &mut agents,
+            &access,
+            self.mcp,
+            &tools,
+        )?;
         Ok(Config {
+            instance_threads: self.runtime.instance_threads,
+            max_temporary_agents: self.runtime.max_temporary_agents.unwrap_or(32),
+            agents,
+            tools: Arc::new(tools),
+            instance_tools,
+            access: Arc::new(access),
             config_dir: config_dir.into(),
             signal_devices,
             audio_inputs,
             audio_outputs,
             signal_graphs,
             signal_processors,
-            http_servers: http::servers(self.http_servers, &modules, &volumes)?,
-            http_clients: http::clients(self.http_clients)?,
-            databases: database::resolve(self.database, config_dir, &mut metrics)?,
-            models: model::resolve(self.model, config_dir, &mut metrics)?,
+            http_servers,
+            http_clients,
+            databases,
+            system_database,
+            embedding_model: self.runtime.embedding_model,
+            memories: Arc::new(memories),
+            models,
             metrics: Arc::new(metrics),
             volumes,
             module_dir,
             modules,
             groups,
+            instance_hooks,
             pipes,
             channels,
         })

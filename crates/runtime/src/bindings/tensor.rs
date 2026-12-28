@@ -1,3 +1,4 @@
+use crate::executor::fiber;
 use boa_engine::{
     Context, JsArgs, JsData, JsNativeError, JsResult, JsValue, NativeFunction,
     builtins::typed_array::TypedArrayKind,
@@ -5,13 +6,15 @@ use boa_engine::{
     js_string,
     object::{
         FunctionObjectBuilder,
-        builtins::{JsArray, JsFloat32Array, JsTypedArray, JsUint8Array},
+        builtins::{
+            AlignedVec, JsArray, JsArrayBuffer, JsFloat32Array, JsTypedArray, JsUint8Array,
+        },
     },
     property::Attribute,
 };
 use boa_gc::{Finalize, Trace};
 use std::ops::Range;
-use tensor::{DType, Tensor as NativeTensor, TensorData, TensorError};
+use tensor::{DType, Tensor as NativeTensor, TensorError};
 
 #[derive(Trace, Finalize, JsData)]
 pub(super) struct Tensor(#[unsafe_ignore_trace] NativeTensor); // Rust-owned numeric storage only.
@@ -106,7 +109,10 @@ fn from_shape(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
             .get(js_string!("dtype"), ctx)?
     };
     let dtype = parse_dtype(dtype)?;
-    wrap(NativeTensor::from_shape(&shape, dtype), ctx)
+    wrap(
+        fiber::blocking(ctx, move || NativeTensor::from_shape(&shape, dtype))?,
+        ctx,
+    )
 }
 
 fn from_typed_array(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -133,12 +139,13 @@ fn from_typed_array(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
         return Err(range_error(TensorError::LengthMismatch { expected, actual }).into());
     }
     let tensor = match dtype {
-        DType::Uint8 => {
-            NativeTensor::from_u8(&shape, JsUint8Array::from_object(object)?.to_vec(ctx)?)
-        }
+        DType::Uint8 => NativeTensor::from_u8(
+            &shape,
+            crate::bindings::bytes::copy(JsUint8Array::from_object(object)?, ctx)?,
+        ),
         DType::Float32 => NativeTensor::from_f32(
             &shape,
-            JsFloat32Array::from_object(object)?.iter(ctx).collect(),
+            super::bytes::numbers(&view, ctx, |value| value as f32)?,
         ),
     };
     wrap(tensor, ctx)
@@ -215,23 +222,30 @@ impl Class for Tensor {
                 js_string!("reshape"),
                 1,
                 NativeFunction::from_fn_ptr(|this, args, ctx| {
-                    wrap(
-                        native(this)?.reshape(&indices(args.get_or_undefined(0), ctx)?),
-                        ctx,
-                    )
+                    let tensor = native(this)?;
+                    let shape = indices(args.get_or_undefined(0), ctx)?;
+                    wrap(fiber::blocking(ctx, move || tensor.reshape(&shape))?, ctx)
                 }),
             )
             .method(
                 js_string!("toTypedArray"),
                 0,
                 NativeFunction::from_fn_ptr(|this, _, ctx| {
-                    Ok(match native(this)?.dense_data() {
-                        TensorData::Uint8(values) => {
-                            JsUint8Array::from_iter(values.iter().copied(), ctx)?.into()
+                    let tensor = native(this)?;
+                    let dtype = tensor.dtype();
+                    let bytes = fiber::blocking(ctx, move || match dtype {
+                        DType::Uint8 => {
+                            AlignedVec::from_iter(0, tensor.shared_u8().unwrap().iter().copied())
                         }
-                        TensorData::Float32(values) => {
-                            JsFloat32Array::from_iter(values.iter().copied(), ctx)?.into()
-                        }
+                        DType::Float32 => AlignedVec::from_iter(
+                            0,
+                            tensor.iter_f32().unwrap().flat_map(f32::to_ne_bytes),
+                        ),
+                    })?;
+                    let buffer = JsArrayBuffer::from_byte_block(bytes, ctx)?;
+                    Ok(match dtype {
+                        DType::Uint8 => JsUint8Array::from_array_buffer(buffer, ctx)?.into(),
+                        DType::Float32 => JsFloat32Array::from_array_buffer(buffer, ctx)?.into(),
                     })
                 }),
             );

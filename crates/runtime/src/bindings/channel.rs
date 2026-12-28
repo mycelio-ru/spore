@@ -1,10 +1,10 @@
-use super::{bytes::Bytes, image, message, tensor};
+use super::{access, bytes::Bytes, image, message, tensor};
 use crate::signal_graph::{Signals, StreamReader};
 use crate::{ChannelHandle, ChannelSender, channels::with_channel, instance::InstanceId};
 use boa_engine::JsData;
 use boa_engine::class::Class;
 use boa_engine::{
-    Context, JsArgs, JsBigInt, JsError, JsNativeError, JsResult, JsValue, NativeFunction, Source,
+    Context, JsArgs, JsBigInt, JsError, JsNativeError, JsResult, JsValue, NativeFunction,
     js_string,
     object::{ObjectInitializer, builtins::JsPromise},
     property::Attribute,
@@ -12,10 +12,10 @@ use boa_engine::{
 use boa_gc::{Finalize, Trace};
 use channel::{Operation, WaitError};
 use signal_processor_abi::*;
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::{collections::BTreeMap, rc::Rc};
 
-pub(crate) type Registry = Rc<BTreeMap<String, ChannelHandle>>;
+pub(crate) type Registry = Arc<BTreeMap<String, ChannelHandle>>;
 
 pub(crate) struct ChannelAccess {
     pub id: InstanceId,
@@ -113,6 +113,12 @@ fn read(this: &JsValue, immediate: bool, ctx: &mut Context) -> JsResult<JsValue>
     let owner = access.id;
     let channels = access.channels.clone();
     let (id, handle) = handle(&channels, this)?;
+    if let Err(error) = access::enforce(ctx, "channel", id, "recv") {
+        if immediate {
+            return Err(error);
+        }
+        return Ok(JsPromise::reject(error, ctx)?.into());
+    }
     let kind = handle.kind().as_str();
     match handle {
         ChannelHandle::Message(ch) => receive(ch, id, kind, owner, immediate, ctx, |v, ctx| {
@@ -140,35 +146,61 @@ fn stream_handle(t: &JsValue) -> Option<StreamHandle> {
         .downcast_ref::<StreamHandle>()
         .map(|h| h.clone())
 }
-fn closed_error(
+pub(super) fn generation_target(
+    value: &JsValue,
+    ctx: &mut Context,
+) -> JsResult<(String, InstanceId, ChannelSender)> {
+    let access = ctx
+        .get_data::<ChannelAccess>()
+        .ok_or_else(|| JsNativeError::typ().with_message("channel capability required"))?;
+    let owner = access.id;
+    let channels = access.channels.clone();
+    let (id, handle) = handle(&channels, value)?;
+    access::enforce(ctx, "channel", id, "send")?;
+    let ChannelHandle::Message(sender) = handle else {
+        return Err(JsNativeError::typ()
+            .with_message("expected message channel")
+            .into());
+    };
+    if !sender.channel.is_blocking() {
+        return Err(JsNativeError::typ()
+            .with_message("generation requires block policy")
+            .into());
+    }
+    Ok((id.clone(), owner, sender.clone()))
+}
+
+pub(super) fn closed_error(
     id: &str,
     kind: &str,
     op: &str,
     generation: Option<u64>,
     ctx: &mut Context,
 ) -> JsError {
-    let mut make = || -> JsResult<_> {
-        let class = ctx
-            .global_object()
-            .get(js_string!("ChannelClosedError"), ctx)?;
-        let constructor = class
-            .as_object()
-            .expect("registered immutable ChannelClosedError");
-        constructor.construct(
-            &[
-                js_string!(id).into(),
-                js_string!(kind).into(),
-                js_string!(op).into(),
-                generation.map_or_else(JsValue::undefined, |n| JsBigInt::from(n).into()),
-            ],
-            None,
-            ctx,
-        )
+    let action = if op == "send" {
+        "write to"
+    } else {
+        "read from"
     };
-    match make() {
-        Ok(error) => JsError::from_opaque(error.into()),
-        Err(error) => error,
-    }
+    let mut error = crate::error::SporeError::new(
+        "ChannelClosedError",
+        "CHANNEL_CLOSED",
+        "channel",
+        format!("Cannot {action} closed channel '{id}' ({kind})"),
+    );
+    error.details = serde_json::json!({"channelId": id, "channelType": kind, "operation": op});
+    error.with_fields(
+        ctx,
+        [
+            ("channelId", js_string!(id).into()),
+            ("channelType", js_string!(kind).into()),
+            ("operation", js_string!(op).into()),
+            (
+                "generation",
+                generation.map_or_else(JsValue::undefined, |n| JsBigInt::from(n).into()),
+            ),
+        ],
+    )
 }
 
 impl StreamHandle {
@@ -197,6 +229,9 @@ impl StreamHandle {
 
 fn send(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     if let Some(h) = stream_handle(this) {
+        if let Err(error) = access::enforce(ctx, "channel", &h.id, "send") {
+            return Ok(JsPromise::reject(error, ctx)?.into());
+        }
         let block = message::block::snapshot(args.get_or_undefined(0));
         return Ok(JsPromise::from_async_fn(
             async move |ctx| {
@@ -215,14 +250,18 @@ fn send(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
     let access = ChannelAccess::get(ctx);
     let channels = access.channels.clone();
     let (id, handle) = handle(&channels, this)?;
+    let owner = access.id;
+    if let Err(error) = access::enforce(ctx, "channel", id, "send") {
+        return Ok(JsPromise::reject(error, ctx)?.into());
+    }
     let v = args.get_or_undefined(0);
     let op = match handle {
-        ChannelHandle::Message(ch) => message::snapshot(v).map(|v| ch.send(access.id, v)),
+        ChannelHandle::Message(ch) => message::snapshot(v).map(|v| ch.send(owner, v)),
         ChannelHandle::Image(ch) => image::snapshot(v)
-            .map(|v| ch.send(access.id, v))
+            .map(|v| ch.send(owner, v))
             .ok_or_else(|| JsNativeError::typ().with_message("expected Image").into()),
-        ChannelHandle::Bytes(ch) => Bytes::from_value(v).map(|v| ch.send(access.id, v.0.clone())),
-        ChannelHandle::Tensor(ch) => tensor::native(v).map(|v| ch.send(access.id, v)),
+        ChannelHandle::Bytes(ch) => Bytes::from_value(v).map(|v| ch.send(owner, v.0.clone())),
+        ChannelHandle::Tensor(ch) => tensor::native(v).map(|v| ch.send(owner, v)),
     };
     promise(op, id, handle.kind().as_str(), "send", ctx, |(), _| {
         Ok(JsValue::undefined())
@@ -233,6 +272,7 @@ fn recv(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     if let Some(h) = stream_handle(this) {
         return Ok(JsPromise::from_async_fn(
             async move |ctx| {
+                access::enforce(&mut ctx.borrow_mut(), "channel", &h.id, "recv")?;
                 h.check()?;
                 match h.reader.recv().await {
                     Ok(block) => Ok(message::block::wrap(block, &mut ctx.borrow_mut())),
@@ -248,6 +288,7 @@ fn recv(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
 
 fn try_recv(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     if let Some(h) = stream_handle(this) {
+        access::enforce(ctx, "channel", &h.id, "recv")?;
         h.check()?;
         return match h.reader.try_recv() {
             Ok(Some(block)) => Ok(message::block::wrap(block, ctx)),
@@ -264,7 +305,9 @@ fn close(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
             .with_message(format!("channel '{}': close managed by signal graph", h.id))
             .into());
     }
-    let (id, handle) = handle(&ChannelAccess::get(ctx).channels, this)?;
+    let channels = ChannelAccess::get(ctx).channels.clone();
+    let (id, handle) = handle(&channels, this)?;
+    access::enforce(ctx, "channel", id, "manage")?;
     with_channel!(handle, |ch| ch.close())
         .map_err(|e| JsNativeError::typ().with_message(format!("channel '{id}': {e}")))?;
     Ok(JsValue::undefined())
@@ -277,6 +320,11 @@ fn get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .ok_or_else(|| JsNativeError::typ().with_message("expected a channel ID string"))?
         .to_std_string()
         .map_err(|_| JsNativeError::typ().with_message("invalid channel ID"))?;
+    if !access::visible(ctx, "channel", &id) {
+        return Err(JsNativeError::reference()
+            .with_message(format!("unknown channel '{id}'"))
+            .into());
+    }
     let stream = ctx
         .get_data::<Arc<Signals>>()
         .and_then(|s| s.published_slot(&id))
@@ -293,7 +341,8 @@ fn get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         })?;
         (
             handle.kind().as_str(),
-            with_channel!(handle, |ch| ch.can_close()),
+            with_channel!(handle, |ch| ch.can_close())
+                && access::policy(ctx).permitted("channel", &id, "manage"),
         )
     };
     let mut object = if let Some(h) = stream {
@@ -318,20 +367,6 @@ fn get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
 
 pub(super) fn register(ctx: &mut Context, access: ChannelAccess) -> JsResult<()> {
     ctx.insert_data(access);
-    let closed = ctx.eval(Source::from_bytes(r#"
-        (class ChannelClosedError extends Error {
-            constructor(channelId, channelType, operation, generation) {
-                const action = operation === "send" ? "write to" : "read from";
-                super("Cannot " + action + " closed channel '" + channelId + "' (" + channelType + ")");
-                this.name = "ChannelClosedError";
-                this.channelId = channelId;
-                this.channelType = channelType;
-                this.operation = operation;
-                this.generation = generation;
-            }
-        })
-    "#))?;
-    ctx.register_global_property(js_string!("ChannelClosedError"), closed, Attribute::empty())?;
     let channel = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(get), js_string!("get"), 1)
         .build();

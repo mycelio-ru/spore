@@ -19,13 +19,14 @@ impl Default for Scale {
 pub struct InstanceGroup {
     pub id: String,
     pub module: Arc<Module>,
+    pub js: crate::module::JsOptions,
     pub vars: toml::Table,
     pub scale: Scale,
     pub restart: RestartConfig,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct InstanceId(u64);
+pub struct InstanceId(pub(crate) u64);
 
 #[derive(Debug)]
 pub struct Instance {

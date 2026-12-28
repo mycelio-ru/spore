@@ -23,7 +23,9 @@ fn group(name: &str) -> InstanceGroup {
         .join(format!("{name}.js"));
     InstanceGroup {
         id: name.into(),
+        js: Default::default(),
         module: Arc::new(Module {
+            js: Default::default(),
             name: name.into(),
             entrypoint,
         }),
@@ -33,7 +35,7 @@ fn group(name: &str) -> InstanceGroup {
     }
 }
 
-fn instance(
+async fn instance(
     group: &InstanceGroup,
     channels: Registry,
     stop: watch::Receiver<bool>,
@@ -42,7 +44,7 @@ fn instance(
         id: group.new_instance().id,
         channels,
     };
-    Executor::new(root(), group, stop, access, Default::default())
+    Executor::new(root(), group, stop, access, Default::default()).await
 }
 
 async fn exchange(receiver: &str) -> anyhow::Result<()> {
@@ -77,11 +79,14 @@ async fn exchange(receiver: &str) -> anyhow::Result<()> {
         Operation::Ready(())
     ));
     let (_stop, signal) = watch::channel(false);
-    let send = instance(&sender, channels.clone(), signal.clone())?;
+    let send = instance(&sender, channels.clone(), signal.clone()).await?;
     tokio::time::timeout(Duration::from_secs(5), async {
         send.run().await?;
         boa_gc::force_collect();
-        instance(&receiver, channels.clone(), signal)?.run().await
+        instance(&receiver, channels.clone(), signal)
+            .await?
+            .run()
+            .await
     })
     .await??;
     let output = channels["output"]

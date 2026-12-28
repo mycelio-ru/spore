@@ -20,7 +20,59 @@ fn sample(registry: &MetricRegistry, name: &str, labels: &[(&str, &str)]) -> Opt
 }
 
 #[tokio::test]
+async fn ping_pong_shares_one_thread_and_runs_with_default_placement() -> Result<()> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/project/pp");
+    let project = include_str!("../../../examples/project/pp/config.toml");
+    for threads in [Some(1), None] {
+        let mut source = format!("[system.metrics]\nenabled = true\n{project}");
+        if threads.is_none() {
+            source = source.replace("instance_threads = 1", "");
+        }
+        let config = toml::from_str::<ConfigFile>(&source)?.resolve(&dir)?;
+        assert_eq!(config.instance_threads.map(|n| n.get()), threads);
+        let metrics = config.metrics.clone();
+        let registry = metrics.get("system").unwrap();
+        let (shutdown, stop) = watch::channel(false);
+        let run = Runtime::new(config).run(stop);
+        let monitor = async {
+            while sample(
+                registry,
+                "spore_channel_delivered_total",
+                &[("channel", "replies")],
+            )
+            .unwrap_or_default()
+                < 3.
+            {
+                tokio::task::yield_now().await;
+            }
+            shutdown.send(true)?;
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::try_join!(run, monitor)
+        })
+        .await??;
+        for group in ["ping", "pong"] {
+            assert_eq!(
+                sample(registry, "spore_instance_starts_total", &[("group", group)]),
+                Some(1.)
+            );
+            assert_eq!(
+                sample(registry, "spore_instance_running", &[("group", group)]),
+                Some(0.)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn counts_concurrent_runs_shutdown_and_scheduled_retry() -> Result<()> {
+    shutdown_with_retry(false).await?;
+    shutdown_with_retry(true).await
+}
+
+async fn shutdown_with_retry(disconnect: bool) -> Result<()> {
     let dir = tempfile::tempdir()?;
     std::fs::write(
         dir.path().join("hold.js"),
@@ -44,12 +96,18 @@ capacity=0
 [[module]]
 name='hold'
 entrypoint='hold.js'
+[[module.metrics]]
+collect=['contexts']
 [[module]]
 name='done'
 entrypoint='done.js'
+[[module.metrics]]
+collect=['contexts']
 [[module]]
 name='bad'
 entrypoint='bad.js'
+[[module.metrics]]
+collect=['contexts']
 [[instance]]
 id='workers'
 module='hold'
@@ -89,16 +147,57 @@ collect=[]
             || count("spore_instance_restarts_scheduled_total", "bad") != Some(1.)
             || count("spore_instance_exits_total", "done") != Some(1.)
             || sample(system, "ready_total", &[]) != Some(2.)
+            // Both groups signal from JS before the executor finishes the context.
+            || sample(system, "spore_js_contexts_active", &[("module", "done")]) != Some(0.)
         {
             tokio::task::yield_now().await;
         }
-        stop.send(true).unwrap();
+        assert_eq!(
+            sample(system, "spore_js_contexts_active", &[("module", "hold")]),
+            Some(2.)
+        );
+        if disconnect {
+            drop(stop);
+        } else {
+            stop.send(true).unwrap();
+        }
     };
     let (run, ()) = tokio::time::timeout(Duration::from_secs(8), async {
         tokio::join!(Runtime::new(config).run(signal), monitor)
     })
     .await?;
-    run?;
+    if disconnect {
+        assert_eq!(run.unwrap_err().to_string(), "stop signal disconnected");
+    } else {
+        run?;
+    }
+    for (module, result, n) in [
+        ("hold", "stopped", 2.),
+        ("bad", "error", 1.),
+        ("done", "ok", 2.),
+    ] {
+        assert_eq!(
+            sample(system, "spore_js_contexts_active", &[("module", module)]),
+            Some(0.)
+        );
+        assert_eq!(
+            sample(
+                system,
+                "spore_js_context_creation_duration_seconds",
+                &[("module", module)]
+            ),
+            Some(n)
+        );
+        assert_eq!(
+            sample(
+                system,
+                "spore_js_context_lifetime_seconds",
+                &[("module", module), ("result", result)]
+            ),
+            Some(n)
+        );
+    }
+    assert_eq!(sample(ops, "spore_js_contexts_active", &[]), None);
     assert_eq!(count("spore_instance_running", "workers"), Some(0.));
     assert_eq!(count("spore_instance_starts_total", "bad"), Some(1.));
     assert_eq!(
@@ -130,6 +229,90 @@ collect=[]
         Some(1.)
     );
     assert_eq!(sample(ops, "spore_instance_starts_total", &[]), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn http_survives_last_instance_and_releases_waiting_handler_on_shutdown() -> Result<()> {
+    use runtime::http::HttpRequest;
+    use spore_http::http::{Method, StatusCode};
+
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("worker.js"), "await Promise.resolve();")?;
+    std::fs::write(
+        dir.path().join("handler.js"),
+        "export async function hold() { await Channel.get('hold').recv(); }",
+    )?;
+    let config = toml::from_str::<ConfigFile>(
+        r#"
+        [system.metrics]
+        enabled=true
+        [[channel]]
+        id="hold"
+        capacity=0
+        publish=true
+        [[module]]
+        name="worker"
+        entrypoint="worker.js"
+        [[instance]]
+        id="worker"
+        module="worker"
+        [[module]]
+        name="handler"
+        entrypoint="handler.js"
+        [[http-server]]
+        id="api"
+        listen="127.0.0.1:0"
+        module="handler"
+        [[http-server.endpoint]]
+        method="GET"
+        path="/"
+        handler="hold"
+    "#,
+    )?
+    .resolve(dir.path())?;
+    let metrics = config.metrics.clone();
+    let handler = config.modules["handler"].clone();
+    let runtime = Runtime::new(config);
+    let hold = runtime.channel("hold").unwrap();
+    let (shutdown, mut stop) = watch::channel(false);
+    let prepared = runtime.prepare(stop.clone()).await?;
+    let http = prepared.dispatcher();
+    let request = || HttpRequest {
+        method: Method::GET,
+        uri: "/".parse().unwrap(),
+        headers: Default::default(),
+        body: vec![],
+        upgrade: None,
+        params: vec![],
+    };
+    let run = prepared.run(stop.clone());
+    let client = async {
+        while sample(
+            metrics.get("system").unwrap(),
+            "spore_instance_exits_total",
+            &[("reason", "completed")],
+        ) != Some(1.)
+        {
+            tokio::task::yield_now().await;
+        }
+        let (response, ()) = tokio::join!(
+            http.call(handler.clone(), "hold".into(), request()),
+            async {
+                assert!(hold.wait_writable(&mut stop).await);
+                shutdown.send(true).unwrap();
+            }
+        );
+        assert_eq!(response.err(), Some(StatusCode::SERVICE_UNAVAILABLE));
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(run, client) }).await?;
+    result?;
+    assert!(hold.try_send(runtime::Message::default()).is_err());
+    assert_eq!(
+        http.call(handler, "hold".into(), request()).await.err(),
+        Some(StatusCode::SERVICE_UNAVAILABLE)
+    );
     Ok(())
 }
 

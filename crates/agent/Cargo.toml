@@ -1,0 +1,10 @@
+[package]
+name = "agent"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+llm = { path = "../llm" }
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true

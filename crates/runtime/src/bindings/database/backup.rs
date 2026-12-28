@@ -33,7 +33,8 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
         NativeFunction::from_fn_ptr(|t, a, c| {
             prepare_promise(c, |c| {
                 let scope = session::session(t)?;
-                let (volume, path) = native_file(a.get_or_undefined(0), c)?;
+                scope.require(c, "manage")?;
+                let (volume, path) = native_file(a.get_or_undefined(0), "read", c)?;
                 Ok(JsPromise::from_async_fn(
                     async move |_| {
                         let temp = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
@@ -63,10 +64,11 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
             NativeFunction::from_copy_closure(move |t, a, c| {
                 prepare_promise(c, |c| {
                     let scope = session::session(t)?;
+                    scope.require(c, "read")?;
                     let file = if streaming {
                         None
                     } else {
-                        let f = native_file(a.get_or_undefined(0), c)?;
+                        let f = native_file(a.get_or_undefined(0), "write", c)?;
                         f.0.ensure_writable().map_err(error)?;
                         Some(f)
                     };
@@ -130,6 +132,7 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
                                         .map(|chunk| Ok(Value::Bytes(chunk?.into())))
                                         .boxed_local(),
                                     scope,
+                                    "read",
                                     &mut ctx.borrow_mut(),
                                 )
                             }

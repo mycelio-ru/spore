@@ -11,8 +11,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{MethodFilter, MethodRouter},
 };
-use runtime::config::http::HttpServer;
-use runtime::http::{Dispatcher, HttpRequest, ReplyBody};
+use runtime::config::http::{A2aRoute, HttpServer};
+use runtime::http::{Dispatcher, HttpHandler, HttpRequest, ReplyBody};
 use spore_http::{
     Server,
     websocket::{self, Upgrade},
@@ -20,6 +20,14 @@ use spore_http::{
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tracing::info;
+
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, "Bearer")],
+    )
+        .into_response()
+}
 
 async fn websocket_upgrade(
     State((app, slots)): State<(App, Arc<Semaphore>)>,
@@ -35,6 +43,13 @@ async fn websocket_upgrade(
         .websocket
         .as_ref()
         .expect("registered WebSocket");
+    let Some(handler) = HttpHandler::authorize(
+        &route.handler,
+        route.clients.as_ref(),
+        request.headers_mut(),
+    ) else {
+        return unauthorized();
+    };
     let upgrade = match Upgrade::prepare(&mut request, &slots, route.max_message_bytes) {
         Ok(upgrade) => upgrade,
         Err(StatusCode::UPGRADE_REQUIRED) => {
@@ -51,7 +66,7 @@ async fn websocket_upgrade(
     };
     dispatch(
         &app,
-        &route.handler,
+        Some(handler),
         &route.path,
         values,
         request,
@@ -77,14 +92,34 @@ async fn endpoint(
     State(app): State<App>,
     path: MatchedPath,
     Path(values): Path<Vec<String>>,
-    request: Request,
+    mut request: Request,
 ) -> Response {
-    let route = app.config.routes[path.as_str()]
+    let routes = &app.config.routes[path.as_str()];
+    if routes.mcp.is_some() || matches!(routes.a2a, Some(A2aRoute::Rpc(_))) {
+        return dispatch(
+            &app,
+            None,
+            path.as_str(),
+            values,
+            request,
+            app.config.limits.max_request_bytes,
+            None,
+        )
+        .await;
+    }
+    let route = routes
         .endpoint(request.method())
         .expect("registered HTTP endpoint");
+    let Some(handler) = HttpHandler::authorize(
+        &route.handler,
+        route.clients.as_ref(),
+        request.headers_mut(),
+    ) else {
+        return unauthorized();
+    };
     dispatch(
         &app,
-        &route.handler,
+        Some(handler),
         &route.path,
         values,
         request,
@@ -96,7 +131,7 @@ async fn endpoint(
 
 async fn dispatch(
     app: &App,
-    handler: &str,
+    handler: Option<HttpHandler>,
     path: &str,
     values: Vec<String>,
     request: Request,
@@ -119,23 +154,33 @@ async fn dispatch(
         params,
         upgrade,
     };
-    let module = app
-        .config
-        .module
-        .as_ref()
-        .expect("resolved HTTP module")
-        .clone();
-    let reply = match app
-        .dispatcher
-        .call(module, handler.to_owned(), request)
-        .await
-    {
+    let result = if let Some(handler) = handler {
+        let module = app
+            .config
+            .module
+            .as_ref()
+            .expect("resolved HTTP module")
+            .clone();
+        app.dispatcher.call_handler(module, handler, request).await
+    } else {
+        app.dispatcher
+            .call_publication(app.config.id.clone(), request)
+            .await
+    };
+    let reply = match result {
         Ok(reply) => reply,
         Err(status) => return status.into_response(),
     };
     let (mut parts, body) = reply.into_parts();
     let body = match body {
         ReplyBody::Bytes(bytes) => Body::from(bytes),
+        ReplyBody::Stream(rx) => {
+            Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move {
+                rx.recv()
+                    .await
+                    .map(|frame| (Ok::<_, std::convert::Infallible>(frame), rx))
+            }))
+        }
         ReplyBody::File(volume, path) => {
             match files::volume_body(volume, path, &mut parts.headers).await {
                 Ok(body) => body,
@@ -161,6 +206,20 @@ fn router(config: Arc<HttpServer>, runtime: &runtime::PreparedRuntime) -> Result
         let mut methods = MethodRouter::new();
         for route in &routes.endpoints {
             methods = methods.on(MethodFilter::try_from(route.method.clone())?, endpoint);
+        }
+        if routes.mcp.is_some() {
+            methods = methods.post(endpoint);
+        }
+        if let Some(route) = &routes.a2a {
+            methods = match route {
+                A2aRoute::Card(card) => {
+                    methods.get(([(header::CONTENT_TYPE, "application/json")], card.clone()))
+                }
+                A2aRoute::Rpc(rpc) if rpc.serves_artifacts() => {
+                    methods.post(endpoint).get(endpoint)
+                }
+                A2aRoute::Rpc(_) => methods.post(endpoint),
+            };
         }
         if let Some(format) = routes.openapi {
             let document = document.get_or_insert_with(|| openapi::document(&config));
@@ -256,3 +315,11 @@ mod tests {
         TcpListener::bind(addr).await.unwrap();
     }
 }
+
+#[cfg(test)]
+mod a2a_tests;
+#[cfg(test)]
+mod mcp_tests;
+
+#[cfg(test)]
+mod access_tests;

@@ -7,6 +7,7 @@ use tokio::sync::watch;
 type Items = LocalBoxStream<'static, anyhow::Result<Value>>;
 type Tx = Mutex<TransactionState>;
 struct State {
+    action: &'static str,
     items: Mutex<Option<Items>>,
     stop: watch::Sender<bool>,
     // Retain the session until a borrowed query stream is consumed or cancelled.
@@ -59,8 +60,14 @@ fn state(v: &JsValue) -> JsResult<Rc<State>> {
         .and_then(|o| o.downcast_ref::<Cursor>().map(|c| c.0.clone()))
         .ok_or_else(|| invalid("expected database cursor"))
 }
-pub(super) fn cursor(items: Items, scope: Scope, ctx: &mut Context) -> JsResult<JsValue> {
+pub(super) fn cursor(
+    items: Items,
+    scope: Scope,
+    action: &'static str,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
     let state = Rc::new(State {
+        action,
         items: Mutex::new(Some(items)),
         stop: watch::channel(false).0,
         session: RefCell::new(Some(scope)),
@@ -94,6 +101,10 @@ impl Class for Cursor {
             0,
             NativeFunction::from_async_fn(async |this, _, ctx| {
                 let state = state(this)?;
+                let session = state.session.borrow().clone();
+                if let Some(scope) = session {
+                    scope.require(&mut ctx.borrow_mut(), state.action)?;
+                }
                 let mut stop = state.stop.subscribe();
                 let mut items = state.items.lock().await;
                 let metrics = state.session.borrow().as_ref().map(|s| s.metrics.clone());
@@ -180,6 +191,7 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
         NativeFunction::from_fn_ptr(|t, a, c| {
             prepare_promise(c, |c| {
                 let scope = session::session(t)?;
+                scope.require(c, "read")?;
                 let resource = records::resource(records::target(a.get_or_undefined(0), c)?)?;
                 Ok(JsPromise::from_async_fn(
                     async move |ctx| {
@@ -197,6 +209,7 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
                         cursor(
                             stream.map(event).boxed_local(),
                             scope,
+                            "read",
                             &mut ctx.borrow_mut(),
                         )
                     },
@@ -223,6 +236,7 @@ pub(super) fn queries(c: &mut ClassBuilder<'_>, session: bool) {
                     } else {
                         scope(t)?
                     };
+                    scope.require(c, "manage")?;
                     let sql = string(a.get_or_undefined(0))?;
                     let params = value::options(a.get_or_undefined(1), c)?;
                     let index = a
@@ -265,7 +279,7 @@ pub(super) fn queries(c: &mut ClassBuilder<'_>, session: bool) {
                                     .boxed_local()
                             };
                             drop(lease);
-                            cursor(stream, scope, &mut ctx.borrow_mut())
+                            cursor(stream, scope, "manage", &mut ctx.borrow_mut())
                         },
                         c,
                     ))

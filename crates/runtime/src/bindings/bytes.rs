@@ -1,8 +1,9 @@
+use crate::executor::fiber;
 use boa_engine::{
     Context, JsArgs, JsData, JsNativeError, JsObject, JsResult, JsValue, NativeFunction,
     class::{Class, ClassBuilder},
     js_string,
-    object::builtins::JsUint8Array,
+    object::builtins::{AlignedVec, JsArrayBuffer, JsTypedArray, JsUint8Array},
     property::{Attribute, PropertyDescriptor},
 };
 use boa_gc::{Finalize, Trace};
@@ -31,6 +32,49 @@ impl Bytes {
     }
 }
 
+const CHUNK: usize = 64 * 1024;
+
+// Shared buffers must be read through the typed array's own accessors.
+pub(super) fn numbers<T>(
+    view: &JsTypedArray,
+    ctx: &mut Context,
+    convert: impl Fn(f64) -> T,
+) -> JsResult<Vec<T>> {
+    let len = view.length(ctx)?;
+    let mut out = Vec::with_capacity(len);
+    for index in 0..len {
+        if index > 0 && index % 1024 == 0 {
+            fiber::pause(ctx)?;
+        }
+        let value = view.get(index, ctx)?.to_number(ctx)?;
+        out.push(convert(value));
+    }
+    Ok(out)
+}
+
+pub(super) fn copy(view: JsUint8Array, ctx: &mut Context) -> JsResult<Vec<u8>> {
+    let len = view.byte_length(ctx)?;
+    if len <= CHUNK || !fiber::active() {
+        return view.to_vec(ctx);
+    }
+    let raw = view.buffer(ctx)?.as_object().expect("typed array buffer");
+    let Ok(buffer) = JsArrayBuffer::from_object(raw) else {
+        return numbers(&view, ctx, |value| value as u8);
+    };
+    let offset = view.byte_offset(ctx)?;
+    let mut bytes = Vec::with_capacity(len);
+    for start in (0..len).step_by(CHUNK) {
+        if start != 0 {
+            fiber::pause(ctx)?;
+        }
+        let end = start.saturating_add(CHUNK).min(len);
+        let invalid = || JsNativeError::typ().with_message("detached or out-of-bounds Uint8Array");
+        let data = buffer.data().ok_or_else(invalid)?;
+        bytes.extend_from_slice(data.get(offset + start..offset + end).ok_or_else(invalid)?);
+    }
+    Ok(bytes)
+}
+
 impl Class for Bytes {
     const NAME: &'static str = "Bytes";
     const ATTRIBUTES: Attribute = Attribute::empty();
@@ -45,7 +89,7 @@ impl Class for Bytes {
                         .get_or_undefined(0)
                         .as_object()
                         .ok_or_else(|| JsNativeError::typ().with_message("expected Uint8Array"))?;
-                    let data = JsUint8Array::from_object(object)?.to_vec(ctx)?;
+                    let data = copy(JsUint8Array::from_object(object)?, ctx)?;
                     Ok(Self::from_data(data.into(), ctx)?.into())
                 }),
             )
@@ -54,7 +98,17 @@ impl Class for Bytes {
                 0,
                 NativeFunction::from_fn_ptr(|this, _, ctx| {
                     let bytes = Self::from_value(this)?;
-                    Ok(JsUint8Array::from_iter(bytes.as_slice().iter().copied(), ctx)?.into())
+                    if bytes.as_slice().len() <= CHUNK || !fiber::active() {
+                        return Ok(
+                            JsUint8Array::from_iter(bytes.as_slice().iter().copied(), ctx)?.into(),
+                        );
+                    }
+                    let data = bytes.0.clone();
+                    let block = fiber::blocking(ctx, move || {
+                        AlignedVec::from_iter(0, data.iter().copied())
+                    })?;
+                    let buffer = JsArrayBuffer::from_byte_block(block, ctx)?;
+                    Ok(JsUint8Array::from_array_buffer(buffer, ctx)?.into())
                 }),
             );
         Ok(())

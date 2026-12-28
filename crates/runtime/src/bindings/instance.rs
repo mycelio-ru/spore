@@ -29,13 +29,8 @@ fn to_js(value: &toml::Value, ctx: &mut Context) -> JsResult<JsValue> {
     })
 }
 
-pub(super) fn register(
-    ctx: &mut Context,
-    vars: &toml::Table,
-    stop: watch::Receiver<bool>,
-) -> JsResult<()> {
+pub(super) fn register(ctx: &mut Context, vars: &toml::Table) -> JsResult<()> {
     let vars = table(vars, ctx)?;
-    ctx.insert_data(stop);
     let get_var = NativeFunction::from_copy_closure_with_captures(
         |_, args, vars, ctx| vars.get(args.get_or_undefined(0).to_string(ctx)?, ctx),
         vars,

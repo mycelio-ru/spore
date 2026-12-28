@@ -1,24 +1,60 @@
-use crate::config::{ModelConfig, ModelEngine};
+use crate::config::ModelConfig;
 use anyhow::{Context, Result};
-use inference::Model;
-use std::{collections::BTreeMap, rc::Rc, sync::Arc};
+use spore_http::{ClientOptions, NamedClient};
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
 
-/// Each context shares the registry; workers can take a single session handle.
-pub(crate) type ModelRegistry = Rc<BTreeMap<String, Arc<Mutex<Model>>>>;
+pub(crate) enum LoadedModel {
+    Onnx(Arc<Mutex<inference::Model>>),
+    Embeddings {
+        model: Arc<llm::Model>,
+        client: Arc<NamedClient>,
+    },
+    Chat {
+        model: Arc<llm::Model>,
+        client: Arc<NamedClient>,
+    },
+}
 
-pub(crate) fn load_models(config: &BTreeMap<String, ModelConfig>) -> Result<ModelRegistry> {
+pub(crate) type ModelRegistry = Arc<BTreeMap<String, Arc<LoadedModel>>>;
+
+pub(crate) fn load_models(
+    config: &BTreeMap<String, ModelConfig>,
+    clients: &BTreeMap<String, Arc<NamedClient>>,
+) -> Result<ModelRegistry> {
     let mut models = BTreeMap::new();
+    let mut system = None;
     for (id, settings) in config {
-        tracing::info!(model = %id, provider = %settings.provider, path = %settings.path.display(), "Opening model");
-        let session = match settings.engine {
-            ModelEngine::OnnxRuntime => {
-                Model::load_with_provider(&settings.path, settings.provider)
+        let model = match settings {
+            ModelConfig::OnnxRuntime { path, provider } => {
+                tracing::info!(model = %id, %provider, path = %path.display(), "Opening model");
+                let session = inference::Model::load_with_provider(path, *provider)
+                    .with_context(|| format!("initialize model '{id}'"))?;
+                tracing::info!(model = %id, path = %path.display(), "Loaded {} model", provider);
+                LoadedModel::Onnx(Arc::new(Mutex::new(session)))
             }
-        }
-        .with_context(|| format!("initialize model '{id}'"))?;
-        tracing::info!(model = %id, path = %settings.path.display(), "Loaded {} model", settings.provider);
-        models.insert(id.clone(), Arc::new(Mutex::new(session)));
+            ModelConfig::OpenAiChat(model) | ModelConfig::OpenAiEmbeddings(model) => {
+                let client = match &model.http_client {
+                    Some(name) => clients
+                        .get(name)
+                        .context("missing model http-client")?
+                        .clone(),
+                    None => {
+                        if system.is_none() {
+                            system = Some(Arc::new(ClientOptions::default().build()?));
+                        }
+                        system.as_ref().unwrap().clone()
+                    }
+                };
+                let model = model.clone();
+                if matches!(settings, ModelConfig::OpenAiEmbeddings(_)) {
+                    LoadedModel::Embeddings { model, client }
+                } else {
+                    LoadedModel::Chat { model, client }
+                }
+            }
+        };
+        models.insert(id.clone(), Arc::new(model));
     }
-    Ok(Rc::new(models))
+    Ok(Arc::new(models))
 }

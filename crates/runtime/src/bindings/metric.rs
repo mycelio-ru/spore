@@ -1,4 +1,6 @@
 pub(crate) mod collector;
+use super::access;
+use crate::executor::fiber::{self, Batch};
 mod dto;
 mod handle;
 mod local;
@@ -54,12 +56,20 @@ fn array(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<JsValue>> {
             .as_object()
             .ok_or_else(|| invalid("expected an array"))?,
     )?;
-    (0..a.length(ctx)?).map(|i| a.get(i, ctx)).collect()
+    let mut batch = Batch::default();
+    (0..a.length(ctx)?)
+        .map(|i| {
+            batch.step(ctx)?;
+            a.get(i, ctx)
+        })
+        .collect()
 }
 fn strings(value: &JsValue, ctx: &mut Context) -> JsResult<BTreeMap<String, String>> {
     let object = options_object(value)?;
     let mut labels = BTreeMap::new();
+    let mut batch = Batch::default();
     for key in object.own_property_keys(ctx)? {
+        batch.step(ctx)?;
         if !object
             .borrow()
             .properties()
@@ -97,12 +107,34 @@ fn constants(object: &JsObject, ctx: &mut Context) -> JsResult<BTreeMap<String, 
 }
 
 #[derive(Trace, Finalize, JsData)]
-pub(super) struct Metric(#[unsafe_ignore_trace] Arc<MetricRegistry>);
+pub(super) struct Metric {
+    id: Option<String>,
+    #[unsafe_ignore_trace]
+    registry: Arc<MetricRegistry>,
+}
 
-fn registry(this: &JsValue) -> JsResult<Arc<MetricRegistry>> {
-    this.as_object()
-        .and_then(|object| object.downcast_ref::<Metric>().map(|r| r.0.clone()))
-        .ok_or_else(|| invalid("expected a Metric registry"))
+fn require(id: Option<&str>, action: &str, ctx: &mut Context) -> JsResult<()> {
+    if let Some(id) = id {
+        access::enforce(ctx, "metric", id, action)?;
+    }
+    Ok(())
+}
+
+fn registry(
+    this: &JsValue,
+    action: &str,
+    ctx: &mut Context,
+) -> JsResult<(Option<String>, Arc<MetricRegistry>)> {
+    let (id, registry) = this
+        .as_object()
+        .and_then(|object| {
+            object
+                .downcast_ref::<Metric>()
+                .map(|r| (r.id.clone(), r.registry.clone()))
+        })
+        .ok_or_else(|| invalid("expected a Metric registry"))?;
+    require(id.as_deref(), action, ctx)?;
+    Ok((id, registry))
 }
 
 fn get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -111,10 +143,18 @@ fn get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .get_data::<Arc<MetricCatalog>>()
         .expect("registered metric catalog")
         .handle(&id)
+        .filter(|_| access::visible(ctx, "metric", &id))
         .ok_or_else(|| {
             JsNativeError::reference().with_message(format!("unknown metrics registry '{id}'"))
         })?;
-    Ok(Metric::from_data(Metric(registry_handle), ctx)?.into())
+    Ok(Metric::from_data(
+        Metric {
+            id: Some(id),
+            registry: registry_handle,
+        },
+        ctx,
+    )?
+    .into())
 }
 
 fn create(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -130,11 +170,18 @@ fn create(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     };
     let registry_handle = MetricRegistry::new(prefix, labels, false)
         .map_err(|e| error("Metric.createRegistry", e))?;
-    Ok(Metric::from_data(Metric(Arc::new(registry_handle)), ctx)?.into())
+    Ok(Metric::from_data(
+        Metric {
+            id: None,
+            registry: Arc::new(registry_handle),
+        },
+        ctx,
+    )?
+    .into())
 }
 
 fn define(method: &str, this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let registry_handle = registry(this)?;
+    let (id, registry_handle) = registry(this, "write", ctx)?;
     let name = string(args.get_or_undefined(0))?;
     if name.is_empty() {
         return Err(invalid("metric name must be nonempty"));
@@ -184,6 +231,7 @@ fn define(method: &str, this: &JsValue, args: &[JsValue], ctx: &mut Context) -> 
         };
         validate_buckets(&buckets)?;
     }
+    require(id.as_deref(), "write", ctx)?;
     let family = registry_handle
         .define(Definition {
             name,
@@ -194,7 +242,7 @@ fn define(method: &str, this: &JsValue, args: &[JsValue], ctx: &mut Context) -> 
             buckets,
         })
         .map_err(|e| error(method, e))?;
-    handle::collector(family, ctx)
+    handle::collector(family, id, ctx)
 }
 
 fn validate_buckets(buckets: &[f64]) -> JsResult<()> {
@@ -295,7 +343,7 @@ impl Class for Metric {
                 js_string!(method),
                 1,
                 NativeFunction::from_copy_closure(move |this, args, ctx| {
-                    let registry_handle = registry(this)?;
+                    let (destination, registry_handle) = registry(this, "write", ctx)?;
                     if collector::registration(
                         &registry_handle,
                         args.get_or_undefined(0),
@@ -304,7 +352,11 @@ impl Class for Metric {
                     )? {
                         return Ok(JsValue::undefined());
                     }
-                    let f = handle::family(args.get_or_undefined(0))?;
+                    let source = args.get_or_undefined(0);
+                    if method == "register" {
+                        handle::check_transfer(source, destination.as_deref(), ctx)?;
+                    }
+                    let f = handle::family(source)?;
                     if method == "register" {
                         registry_handle.register_application(&f)
                     } else {

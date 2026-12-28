@@ -18,7 +18,10 @@ pub(super) fn to_tensor(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> 
     let (w, h) = (scaled(image.width()), scaled(image.height()));
     let (width, height) = (width as usize, height as usize);
     let (left, top) = ((width - w) / 2, (height - h) / 2);
-    let tensor = wrap(sample(&image, [width, height], [left, top, w, h]), ctx)?;
+    let result = crate::executor::fiber::blocking(ctx, move || {
+        sample(&image, [width, height], [left, top, w, h])
+    })?;
+    let tensor = wrap(result, ctx)?;
     Ok(ObjectInitializer::new(ctx)
         .property(js_string!("tensor"), tensor, Attribute::all())
         .property(js_string!("scale"), scale, Attribute::all())

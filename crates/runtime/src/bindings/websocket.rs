@@ -131,7 +131,9 @@ impl Class for Socket {
                         let view = JsUint8Array::from_object(obj)?;
                         slot.check_size(view.length(&mut ctx.borrow_mut())?)
                             .map_err(error)?;
-                        Message::Binary(view.to_vec(&mut ctx.borrow_mut())?.into())
+                        Message::Binary(
+                            crate::bindings::bytes::copy(view, &mut ctx.borrow_mut())?.into(),
+                        )
                     };
                     slot.send(msg).await.map_err(error)?;
                     Ok(JsValue::undefined())

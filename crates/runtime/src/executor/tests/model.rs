@@ -26,26 +26,33 @@ fn instance(code: &str) -> Result<(Executor, Arc<Mutex<inference::Model>>, watch
     "#,
     )?
     .resolve(&dir)?;
-    let registry = load_models(&config.models)?;
-    let session = registry["dynamic"].clone();
+    let registry = load_models(&config.models, &Default::default())?;
+    let crate::models::LoadedModel::Onnx(session) = registry["dynamic"].as_ref() else {
+        unreachable!()
+    };
+    let session = session.clone();
     let mut executor = script(code);
     let (stop, signal) = watch::channel(false);
     let group = &config.groups["worker"];
+    executor.env.ctx.insert_data(signal);
     bindings::register(
-        &mut executor.ctx,
+        &mut executor.env.ctx,
         &group.vars,
-        signal,
         bindings::ChannelAccess {
             id: group.new_instance().id,
             channels: Default::default(),
         },
         bindings::Resources {
-            models: registry,
-            metrics: config.metrics.clone(),
+            shared: bindings::Shared {
+                models: registry,
+                metrics: config.metrics.clone(),
+                ..Default::default()
+            },
             ..Default::default()
         },
+        &Default::default(),
     )
-    .map_err(|e| e.into_erased(&mut executor.ctx))?;
+    .map_err(|e| e.into_erased(&mut executor.env.ctx))?;
     Ok((executor, session, stop))
 }
 
@@ -60,6 +67,9 @@ async fn model_errors_and_named_outputs() -> Result<()> {
         async function rejects(promise, Type, text) {
             if (!(promise instanceof Promise)) throw Error("expected Promise");
             try { await promise; } catch (e) {
+                if (Type === ModelError && (!(e instanceof SporeError) || e.source !== "model" ||
+                    e.code !== "MODEL_RUN_FAILED" || e.retryable !== false || !e.details.modelId))
+                    throw Error("missing model error fields");
                 if (e instanceof Type && e.message.includes(text)) return;
                 throw e;
             }
@@ -72,10 +82,11 @@ async fn model_errors_and_named_outputs() -> Result<()> {
         const m = Model.get("dynamic");
         if (!(m instanceof Model)) throw Error("expected Model");
         await rejects(m.run({}), TypeError, "Tensor");
+        await rejects(m.chat([]), TypeError, "openai-chat");
         await rejects(Model.prototype.run.call({}), TypeError, "Model");
-        await rejects(m.run(Tensor.fromShape([3], {dtype:"uint8"})), Error, "rank");
+        await rejects(m.run(Tensor.fromShape([3], {dtype:"uint8"})), ModelError, "rank");
         const p = Model.get("pairs");
-        await rejects(p.run(Tensor.fromShape([3])), Error, "Reshape");
+        await rejects(p.run(Tensor.fromShape([3])), ModelError, "Reshape");
         const {pairs} = await p.run(Tensor.fromShape([4]));
         if (pairs.shape.join() !== "2,2") throw Error("session unusable after failure");
         const result = await m.run(Tensor.fromTypedArray(new Uint8Array([5,6,7]), [1,3]));
@@ -103,9 +114,13 @@ async fn concurrent_calls_wait_without_blocking_a_peer() -> Result<()> {
     "#,
     )?;
     let guard = session.lock().await;
+    let references = Arc::strong_count(&session);
     let calls = task.run();
     tokio::pin!(calls);
-    assert!(futures_util::poll!(&mut calls).is_pending());
+    super::poll_until(calls.as_mut(), || {
+        Arc::strong_count(&session) >= references + 2
+    })
+    .await;
     script("await Promise.resolve(1)").run().await?;
     drop(guard);
     tokio::time::timeout(Duration::from_secs(5), calls)
@@ -135,7 +150,7 @@ fn stopping_instance_releases_waiters_and_dispatched_work() -> Result<()> {
                 tokio::task::spawn_blocking(move || wait.recv_timeout(Duration::from_secs(5)));
             let running = task.run();
             tokio::pin!(running);
-            assert!(futures_util::poll!(&mut running).is_pending());
+            super::poll_until(running.as_mut(), || session.try_lock().is_err()).await;
             assert!(session.try_lock().is_err());
             let weak = Arc::downgrade(&session);
             drop(session);

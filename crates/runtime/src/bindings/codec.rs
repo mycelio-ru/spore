@@ -1,4 +1,5 @@
 use super::bytes::Bytes;
+use crate::executor::fiber;
 use boa_engine::{
     Context, JsArgs, JsData, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction,
     class::{Class, ClassBuilder},
@@ -23,6 +24,7 @@ fn unicode(text: &JsString) -> JsResult<String> {
 fn json(
     value: &JsValue,
     seen: &mut HashSet<JsObject>,
+    batch: &mut fiber::Batch,
     depth: usize,
     ctx: &mut Context,
 ) -> JsResult<Value> {
@@ -58,6 +60,7 @@ fn json(
                 if array && key == PropertyKey::from(js_string!("length")) {
                     continue;
                 }
+                batch.step(ctx)?;
                 let desc = obj
                     .borrow()
                     .properties()
@@ -76,14 +79,14 @@ fn json(
                     if index.get() as usize != items.len() {
                         return Err(invalid("expected dense array"));
                     }
-                    items.push(json(child, seen, depth + 1, ctx)?);
+                    items.push(json(child, seen, batch, depth + 1, ctx)?);
                 } else {
                     let name = match key {
                         PropertyKey::String(name) => unicode(&name)?,
                         PropertyKey::Index(i) => i.get().to_string(),
                         PropertyKey::Symbol(_) => return Err(invalid("expected string key")),
                     };
-                    fields.insert(name, json(child, seen, depth + 1, ctx)?);
+                    fields.insert(name, json(child, seen, batch, depth + 1, ctx)?);
                 }
             }
             if array {
@@ -102,18 +105,53 @@ fn json(
 #[derive(Trace, Finalize, JsData)]
 pub(super) struct Codec;
 
-pub(super) fn tree(value: &JsValue, ctx: &mut Context) -> JsResult<Value> {
-    json(value, &mut HashSet::new(), 0, ctx)
+pub(crate) fn tree(value: &JsValue, ctx: &mut Context) -> JsResult<Value> {
+    json(
+        value,
+        &mut HashSet::new(),
+        &mut fiber::Batch::default(),
+        0,
+        ctx,
+    )
 }
 
 pub(super) fn marshal(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
-    serde_json::to_vec(&tree(value, ctx)?).map_err(|e| invalid(&e.to_string()))
+    let value = tree(value, ctx)?;
+    fiber::blocking(ctx, move || serde_json::to_vec(&value))?.map_err(|e| invalid(&e.to_string()))
 }
 
-pub(super) fn unmarshal(bytes: &[u8], ctx: &mut Context) -> JsResult<JsValue> {
-    let tree = serde_json::from_slice(bytes)
+fn decode(value: &Value, batch: &mut fiber::Batch, ctx: &mut Context) -> JsResult<JsValue> {
+    match value {
+        Value::Array(values) => {
+            let array = JsArray::new(ctx)?;
+            for (index, child) in values.iter().enumerate() {
+                batch.step(ctx)?;
+                let child = decode(child, batch, ctx)?;
+                array.create_data_property_or_throw(index, child, ctx)?;
+            }
+            Ok(array.into())
+        }
+        Value::Object(fields) => {
+            let object = JsObject::with_object_proto(ctx.intrinsics());
+            for (key, child) in fields {
+                batch.step(ctx)?;
+                let child = decode(child, batch, ctx)?;
+                object.create_data_property_or_throw(js_string!(key.as_str()), child, ctx)?;
+            }
+            Ok(object.into())
+        }
+        _ => JsValue::from_json(value, ctx),
+    }
+}
+
+pub(super) fn unmarshal(bytes: std::sync::Arc<Vec<u8>>, ctx: &mut Context) -> JsResult<JsValue> {
+    let tree = fiber::blocking(ctx, move || serde_json::from_slice(&bytes))?
         .map_err(|e| JsNativeError::syntax().with_message(e.to_string()))?;
-    JsValue::from_json(&tree, ctx)
+    if fiber::active() {
+        decode(&tree, &mut fiber::Batch::default(), ctx)
+    } else {
+        JsValue::from_json(&tree, ctx)
+    }
 }
 
 impl Class for Codec {
@@ -135,7 +173,7 @@ impl Class for Codec {
                 1,
                 NativeFunction::from_fn_ptr(|_, args, ctx| {
                     let bytes = Bytes::from_value(args.get_or_undefined(0))?;
-                    unmarshal(bytes.as_slice(), ctx)
+                    unmarshal(bytes.0.clone(), ctx)
                 }),
             );
         Ok(())

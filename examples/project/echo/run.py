@@ -21,13 +21,13 @@ PLUGINS = (RELEASE / "libnfm.so", RELEASE / "examples/libnfm_tx.so",
            RELEASE / "examples/libpcm_file.so")
 
 
-def prepare(work, serial, speech):
+def prepare(work, serial, speech, *, worker=None):
     for plugin in PLUGINS:
         (work / plugin.name).symlink_to(plugin)
     shutil.copyfile(PROJECT / "echo.js", work / "echo.js")
     config = (PROJECT / "config.toml").read_text().replace('"@SPEECH@"', str(speech).lower())
     if speech:
-        shutil.copyfile(PROJECT / "speech.js", work / "speech.js")
+        shutil.copyfile(worker or PROJECT / "speech.js", work / "speech.js")
         shutil.copytree(PROJECT / "lib", work / "lib")
         (work / "models").symlink_to(PROJECT / "models")
         config += "\n" + (PROJECT / "speech.toml").read_text()
@@ -94,20 +94,20 @@ def stop(app):
             app.kill()
 
 
-def simulate(work, speech):
+def capture(work, cycles, completed=None):
     driver = ROOT / "crates/runtime/tests/fixtures/soapy/receiver.cc"
     subprocess.run(["c++", "-std=c++17", "-shared", "-fPIC", driver, "-lSoapySDR",
                     "-o", work / "libechoTest.so"], check=True)
     trace = work / "echo"
     env = dict(os.environ, SOAPY_SDR_PLUGIN_PATH=str(work))
-    cycles = 1 if speech else 2
     log = work / "spore.log"
     with log.open("w") as output, subprocess.Popen(
             [SPORE, "serve", "--config", "config.toml"], cwd=work, env=env,
             stdout=output, stderr=subprocess.STDOUT) as app:
         try:
             deadline = time.monotonic() + 40
-            while not trace.exists() or trace.read_text().count("start rx") < cycles + 1:
+            while (not trace.exists() or trace.read_text().count("start rx") < cycles + 1
+                   or (completed and not completed(log.read_text()))):
                 if app.poll() is not None or time.monotonic() > deadline:
                     raise RuntimeError("Expected replies and return to RX")
                 time.sleep(0.02)
@@ -117,6 +117,12 @@ def simulate(work, speech):
             if app.poll() is None:
                 app.kill()
             print(log.read_text(), end="")
+    return trace, log
+
+
+def simulate(work, speech):
+    cycles = 1 if speech else 2
+    trace, log = capture(work, cycles)
     cycle = "setup rx\nstart rx\ncarrier off\nstop rx\nclose rx\nsetup tx\nstart tx\nstop tx\nclose tx\n"
     if speech:
         cycle = cycle.replace("carrier off\n", "carrier off\n" * 2)
@@ -138,6 +144,17 @@ def simulate(work, speech):
     print("Echo verified: two replies, pause, 10 s limit, high/low tones, RX restart and shutdown")
 
 
+def live(work):
+    print("Live automatic transmission enabled. Press Ctrl+C to stop.", flush=True)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    with subprocess.Popen([SPORE, "serve", "--config", "config.toml"], cwd=work,
+                          start_new_session=True) as app:
+        try:
+            return app.wait()
+        except KeyboardInterrupt:
+            return stop(app)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--ptt", metavar="SERIAL", help="enable repeated transmissions on an isolated bench")
@@ -154,14 +171,7 @@ def main():
         prepare(work, args.ptt, args.speech)
         if not args.ptt:
             return simulate(work, args.speech)
-        print("Live automatic echo enabled. Press Ctrl+C to stop.", flush=True)
-        signal.signal(signal.SIGTERM, signal.default_int_handler)
-        with subprocess.Popen([SPORE, "serve", "--config", "config.toml"], cwd=work,
-                              start_new_session=True) as app:
-            try:
-                return app.wait()
-            except KeyboardInterrupt:
-                return stop(app)
+        return live(work)
 
 
 if __name__ == "__main__":

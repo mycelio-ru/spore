@@ -1,6 +1,8 @@
 //! External SurrealDB sessions and native query parameters.
 
 pub mod params;
+mod retry;
+pub use retry::ReadRetry;
 
 use std::time::Duration;
 use surrealdb::engine::any::Any;
@@ -54,6 +56,12 @@ pub enum ConfirmationError {
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("database read failed")]
+    ReadFailed,
+    #[error("database read deadline exceeded")]
+    ReadDeadline,
+    #[error("database unavailable after {attempts} read attempts")]
+    ReadUnavailable { attempts: u32 },
     #[error("database request failed: {0}")]
     Request(#[source] Box<SdkError>),
     #[error("database statement {index} failed: {source}")]
@@ -70,6 +78,7 @@ pub enum Error {
 pub struct Database {
     client: Surreal<Any>,
     timeouts: Timeouts,
+    read_retry: ReadRetry,
 }
 
 impl Database {
@@ -82,6 +91,7 @@ impl Database {
         Self {
             client,
             timeouts: self.timeouts,
+            read_retry: self.read_retry,
         }
     }
 
@@ -102,6 +112,7 @@ impl Database {
     pub fn init(timeouts: Timeouts) -> Self {
         Self {
             client: Surreal::init(),
+            read_retry: ReadRetry::default(),
             timeouts,
         }
     }
@@ -156,6 +167,27 @@ impl Database {
         timeout(self.timeouts.open, open)
             .await
             .map_err(|_| OpenError::Timeout(self.timeouts.open))?
+    }
+
+    pub fn with_read_retry(mut self, policy: ReadRetry) -> Self {
+        self.read_retry = policy;
+        self
+    }
+
+    /// Only for repeatable reads outside a transaction. The SDK restores this
+    /// session on reconnect. Keep server diagnostics out of the caller's error.
+    pub async fn read<'db, T, F: Future<Output = Result<T, Error>>>(
+        &'db self,
+        budget: Duration,
+        mut read: impl FnMut(&'db Self) -> F,
+    ) -> Result<T, Error> {
+        self.read_retry
+            .run(budget, || read(self))
+            .await
+            .map_err(|error| match error {
+                Error::ReadDeadline | Error::ReadUnavailable { .. } => error,
+                _ => Error::ReadFailed,
+            })
     }
 
     /// Bound a single SDK request and preserve uncertainty when its reply is lost.

@@ -39,6 +39,9 @@
       <sourceFolder url="file://$MODULE_DIR$/crates/signal/processor/sdk/examples" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/signal/processor/sdk/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/signal/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/agent/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/llm/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/llm/tests" isTestSource="true" />
       <excludeFolder url="file://$MODULE_DIR$/target" />
     </content>
     <orderEntry type="inheritedJdk" />

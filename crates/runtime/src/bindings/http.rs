@@ -112,7 +112,7 @@ pub(super) fn attach_body(
     .to_js_function(ctx.realm());
     let json = NativeFunction::from_copy_closure_with_captures(
         |_, _, (bytes, incoming), ctx| {
-            codec::unmarshal(bytes.as_slice(), ctx).map_err(|e| {
+            codec::unmarshal(bytes.0.clone(), ctx).map_err(|e| {
                 if *incoming {
                     input_error(e.to_string(), ctx)
                 } else {
@@ -207,11 +207,11 @@ pub(super) fn outgoing_body(
             .and_then(|o| JsUint8Array::from_object(o).ok())
         {
             (
-                ReplyBody::Bytes(view.to_vec(ctx)?),
+                ReplyBody::Bytes(crate::bindings::bytes::copy(view, ctx)?),
                 "application/octet-stream",
             )
         } else {
-            let (volume, path) = native_file(&v, ctx)?;
+            let (volume, path) = native_file(&v, "read", ctx)?;
             (ReplyBody::File(volume, path), "application/octet-stream")
         }
     } else {

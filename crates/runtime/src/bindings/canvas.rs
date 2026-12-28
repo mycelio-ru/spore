@@ -1,4 +1,5 @@
 use super::image::{snapshot, wrap};
+use crate::executor::fiber;
 use boa_engine::{
     Context, JsArgs, JsData, JsNativeError, JsResult, JsValue, NativeFunction,
     class::{Class, ClassBuilder},
@@ -73,7 +74,7 @@ fn builder(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
                     .0
                     .clone()
                     .ok_or_else(|| JsNativeError::typ().with_message("setImage required"))?;
-                Ok(Canvas::from_data(Canvas(canvas::Canvas::new(frame)), ctx)?.into())
+                Ok(Canvas::from_data(Canvas(Some(canvas::Canvas::new(frame))), ctx)?.into())
             }),
             js_string!("build"),
             0,
@@ -90,7 +91,7 @@ fn invalid_canvas() -> JsNativeError {
 }
 
 #[derive(Trace, Finalize, JsData)]
-pub(super) struct Canvas(#[unsafe_ignore_trace] canvas::Canvas);
+pub(super) struct Canvas(#[unsafe_ignore_trace] Option<canvas::Canvas>);
 
 fn with_canvas<T>(
     this: &JsValue,
@@ -98,7 +99,36 @@ fn with_canvas<T>(
 ) -> JsResult<T> {
     let object = this.as_object().ok_or_else(invalid_canvas)?;
     let mut canvas = object.downcast_mut::<Canvas>().ok_or_else(invalid_canvas)?;
-    f(&mut canvas.0).map_err(|error| {
+    f(canvas.0.as_mut().ok_or_else(invalid_canvas)?).map_err(|error| {
+        JsNativeError::range()
+            .with_message(error.to_string())
+            .into()
+    })
+}
+
+fn draw<T: Send + 'static>(
+    this: &JsValue,
+    ctx: &Context,
+    f: impl FnOnce(&mut canvas::Canvas) -> anyhow::Result<T> + Send + 'static,
+) -> JsResult<T> {
+    if !fiber::active() {
+        return with_canvas(this, f);
+    }
+    let object = this.as_object().ok_or_else(invalid_canvas)?;
+    // Move the frame without holding a Boa borrow or forcing a pixel copy on every draw.
+    let mut canvas = object
+        .downcast_mut::<Canvas>()
+        .and_then(|mut slot| slot.0.take())
+        .ok_or_else(invalid_canvas)?;
+    let (canvas, result) = fiber::blocking(ctx, move || {
+        let result = f(&mut canvas);
+        (canvas, result)
+    })?;
+    object
+        .downcast_mut::<Canvas>()
+        .ok_or_else(invalid_canvas)?
+        .0 = Some(canvas);
+    result.map_err(|error| {
         JsNativeError::range()
             .with_message(error.to_string())
             .into()
@@ -168,21 +198,21 @@ impl Class for Canvas {
             .method(
                 js_string!("addRectangle"),
                 4,
-                NativeFunction::from_fn_ptr(|this, args, _| {
+                NativeFunction::from_fn_ptr(|this, args, ctx| {
                     let (x, y, w, h) = (
                         pixel(args, 0)?,
                         pixel(args, 1)?,
                         pixel(args, 2)?,
                         pixel(args, 3)?,
                     );
-                    with_canvas(this, |canvas| canvas.rectangle(x, y, w, h))?;
+                    draw(this, ctx, move |canvas| canvas.rectangle(x, y, w, h))?;
                     Ok(this.clone())
                 }),
             )
             .method(
                 js_string!("addText"),
                 3,
-                NativeFunction::from_fn_ptr(|this, args, _| {
+                NativeFunction::from_fn_ptr(|this, args, ctx| {
                     let (x, y) = (pixel(args, 0)?, pixel(args, 1)?);
                     let text = args
                         .get_or_undefined(2)
@@ -190,7 +220,7 @@ impl Class for Canvas {
                         .ok_or_else(|| JsNativeError::typ().with_message("expected text string"))?
                         .to_std_string()
                         .map_err(|_| JsNativeError::typ().with_message("invalid Unicode text"))?;
-                    with_canvas(this, |canvas| canvas.text(x, y, &text))?;
+                    draw(this, ctx, move |canvas| canvas.text(x, y, &text))?;
                     Ok(this.clone())
                 }),
             )
@@ -198,7 +228,7 @@ impl Class for Canvas {
                 js_string!("commit"),
                 0,
                 NativeFunction::from_fn_ptr(|this, _, ctx| {
-                    wrap(with_canvas(this, canvas::Canvas::commit)?, ctx)
+                    wrap(draw(this, ctx, canvas::Canvas::commit)?, ctx)
                 }),
             );
         Ok(())

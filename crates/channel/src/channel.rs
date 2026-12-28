@@ -126,6 +126,20 @@ impl<Id: Eq, T> Channel<Id, T> {
         self
     }
 
+    pub fn is_blocking(&self) -> bool {
+        matches!(self.queue.lock().unwrap().buffer, Buffer::Block(_))
+    }
+
+    pub async fn closed(&self) {
+        loop {
+            let changed = self.read_activity();
+            if self.queue.lock().unwrap().closed {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     pub fn is_rendezvous(&self) -> bool {
         matches!(self.queue.lock().unwrap().buffer, Buffer::Block(0))
     }

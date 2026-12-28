@@ -29,6 +29,42 @@ services:
       -f rtsp -rtsp_transport tcp rtsp://mediamtx:8554/camera
     restart: on-failure
 
+  vllm:
+    profiles: [llm]
+    image: vllm/vllm-openai-cpu:v0.35.0-x86_64
+    shm_size: 1gb
+    ports:
+    - "127.0.0.1:${SPORE_VLLM_PORT:-8001}:8000"
+    volumes:
+    - vllm-cache:/root/.cache/huggingface
+    environment:
+      VLLM_CPU_KVCACHE_SPACE: "1"
+      VLLM_CPU_OMP_THREADS_BIND: "nobind"
+      OMP_NUM_THREADS: "4"
+      VLLM_NO_USAGE_STATS: "1"
+    command:
+    - Qwen/Qwen2.5-1.5B-Instruct
+    - --served-model-name
+    - Qwen
+    - --dtype
+    - float32
+    - --max-model-len
+    - "4096"
+    - --max-num-seqs
+    - "2"
+    - --enforce-eager
+    - --enable-auto-tool-choice
+    - --tool-call-parser
+    - hermes
+    - --override-generation-config
+    - '{"temperature": 0}'
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 45m
+      retries: 12
+
   surrealdb:
     image: surrealdb/surrealdb:v4.1.0
     command: ["start", "--bind", "0.0.0.0:8000", "surrealkv:/data/spore"]
@@ -47,3 +83,4 @@ services:
 
 volumes:
   surrealdb-data:
+  vllm-cache:

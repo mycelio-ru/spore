@@ -198,6 +198,20 @@ impl Volume {
         }
     }
 
+    pub fn remove_file(&self, path: &str) -> Result<()> {
+        self.ensure_writable()?;
+        Self::validate(path)?;
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let dir = self.directory(parent, false)?;
+        let stat = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(open_error)?;
+        ensure!(
+            FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile,
+            "expected a regular file"
+        );
+        unlinkat(&dir, name, AtFlags::empty()).map_err(open_error)?;
+        Ok(())
+    }
+
     pub fn list(&self) -> Result<Vec<String>> {
         self.metrics.measure("find", || self.list_files())
     }
@@ -284,6 +298,7 @@ mod tests {
             assert!(volume.read_range(path, 0, Some(0)).is_err(), "{path}");
             assert!(volume.read(path).is_err(), "{path}");
             assert!(volume.write(path, b"blocked").is_err(), "{path}");
+            assert!(volume.remove_file(path).is_err(), "{path}");
         }
         assert_eq!(fs::read(base.join("outside"))?, b"outside");
         let readonly = Volume::open(&root, true)?;
@@ -304,6 +319,9 @@ mod tests {
         original.read_to_string(&mut old)?;
         assert_eq!(old, "original");
         assert_eq!(volume.list()?, ["new/file"]);
+        assert!(readonly.remove_file("new/file").is_err());
+        volume.remove_file("new/file")?;
+        assert!(volume.list()?.is_empty());
         fs::remove_dir_all(base)?;
         Ok(())
     }

@@ -2,10 +2,7 @@ use super::{decode, timeout};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::Value;
-use spore_http::{
-    Limits,
-    http::{HeaderMap, HeaderName, HeaderValue},
-};
+use spore_http::http::{HeaderMap, HeaderName, HeaderValue};
 use std::collections::BTreeMap;
 use toml::Table;
 
@@ -90,8 +87,8 @@ pub(in crate::config) fn clients(entries: Vec<Table>) -> Result<BTreeMap<String,
             .map(|raw| spore_http::absolute_http_url(&raw))
             .transpose()
             .with_context(|| format!("http-client '{}'.base_url", d.id))?;
-        let defaults = Limits::default();
-        let max_response_bytes = d.max_response_bytes.unwrap_or(defaults.max_request_bytes);
+        let defaults = HttpClient::default();
+        let max_response_bytes = d.max_response_bytes.unwrap_or(defaults.max_response_bytes);
         ensure!(
             max_response_bytes > 0,
             "http-client '{}'.max_response_bytes must be positive",

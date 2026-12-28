@@ -175,7 +175,7 @@ fn rejects_duplicate_volumes_and_unimplemented_backends() {
 
 #[test]
 fn resolves_models_by_id_without_opening_weights_or_devices() {
-    use runtime::config::{ModelEngine, ModelProvider};
+    use runtime::config::{ModelConfig, ModelProvider};
 
     assert!(resolve(GROUPS).unwrap().models.is_empty());
     let declaration = "[[model]]\nid='cpu'\nengine='onnxruntime'\npath='weights/double.onnx'\n";
@@ -185,19 +185,47 @@ fn resolves_models_by_id_without_opening_weights_or_devices() {
         declaration.replace("'cpu'", "'gpu3'"),
     ))
     .unwrap();
-    let cpu = &config.models["cpu"];
-    assert_eq!(cpu.engine, ModelEngine::OnnxRuntime);
-    assert_eq!(cpu.provider, ModelProvider::Cpu);
-    assert_eq!(cpu.path, Path::new("deployment/weights/double.onnx"));
-    assert_eq!(config.models["gpu"].path, cpu.path);
+    for (id, expected) in [
+        ("cpu", ModelProvider::Cpu),
+        ("gpu", ModelProvider::Cuda { device_id: 0 }),
+        ("gpu3", ModelProvider::Cuda { device_id: 3 }),
+    ] {
+        let ModelConfig::OnnxRuntime { path, provider } = &config.models[id] else {
+            panic!("expected ONNX")
+        };
+        assert_eq!(*provider, expected);
+        assert_eq!(path, Path::new("deployment/weights/double.onnx"));
+    }
+}
+
+#[test]
+fn memory_requires_a_dedicated_embedding_model_when_configured() {
+    let source = r#"
+        [runtime]
+        embedding_model = "emb"
+        [[model]]
+        id = "emb"
+        engine = "openai-embeddings"
+        base_url = "https://example.invalid/v1/"
+        model = "encoder"
+    "#;
+    let config = resolve(source).unwrap();
+    let runtime::config::ModelConfig::OpenAiEmbeddings(model) = &config.models["emb"] else {
+        panic!("expected embeddings");
+    };
     assert_eq!(
-        config.models["gpu"].provider,
-        ModelProvider::Cuda { device_id: 0 }
+        model.endpoint.as_str(),
+        "https://example.invalid/v1/embeddings"
     );
-    assert_eq!(
-        config.models["gpu3"].provider,
-        ModelProvider::Cuda { device_id: 3 }
-    );
+    for invalid in [
+        source.replace("embedding_model = \"emb\"", "embedding_model = \"missing\""),
+        source.replace("openai-embeddings", "openai-chat"),
+        format!("{source}stream = true"),
+        format!("{source}enable_thinking = false"),
+        format!("{source}[model.capabilities]\ntools = true"),
+    ] {
+        assert!(resolve(&invalid).is_err());
+    }
 }
 
 #[test]
@@ -271,6 +299,133 @@ fn resolves_named_databases_without_connecting_or_reading_credentials() {
         assert_eq!(auth.username_env, user);
         assert_eq!(auth.password_env, pass);
     }
+}
+
+#[test]
+fn database_read_retry_is_configured_per_connection() {
+    let example = include_str!("../../../docs/ai/database.md")
+        .split_once("### Повторные попытки")
+        .unwrap()
+        .1
+        .split_once("```toml")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    let project = format!(
+        r#"
+        {example}
+        [[database]]
+        id="events"
+        mode="external"
+        endpoint="http://localhost"
+        [database.retry]
+        initial_delay="125ms"
+        max_delay="1s"
+        max_attempts=5
+        multiplier=3
+        jitter=false
+        [[database]]
+        id="once"
+        mode="external"
+        endpoint="ws://localhost"
+        [database.retry]
+        enabled=false
+        max_attempts=10
+    "#
+    );
+    let config = resolve(&project).unwrap();
+    let reports = config.databases["reports"].retry;
+    assert_eq!(reports.max_attempts.get(), 3);
+    assert_eq!((reports.initial_delay_ms, reports.max_delay_ms), (50, 500));
+    assert_eq!(reports.multiplier.get(), 2);
+    assert!(reports.jitter);
+    let events = config.databases["events"].retry;
+    assert_eq!(events.max_attempts.get(), 5);
+    assert_eq!((events.initial_delay_ms, events.max_delay_ms), (125, 1000));
+    assert_eq!(events.multiplier.get(), 3);
+    assert!(!events.jitter);
+    assert_eq!(config.databases["once"].retry.max_attempts.get(), 1);
+
+    for invalid in [
+        "max_attempts=0",
+        "enabled=1",
+        "unknown='secret-marker'",
+        "jitter='secret-marker'",
+        "initial_delay='secret-marker'",
+        "initial_delay='0ms'",
+        "max_delay='49ms'",
+        "max_delay='4294967296ms'",
+        "multiplier=0",
+        "multiplier=1.5",
+        "multiplier=nan",
+    ] {
+        let err = resolve(&format!(
+            "[runtime.database]\nendpoint='ws://localhost'\n[runtime.database.retry]\n{invalid}"
+        ))
+        .err()
+        .expect("invalid retry policy");
+        assert!(
+            err.to_string().contains("runtime.database: ") && err.to_string().contains("retry"),
+            "{err}"
+        );
+        assert!(!format!("{err:?}").contains("secret-marker"));
+    }
+}
+
+#[test]
+fn system_database_is_external_and_private() {
+    let source = include_str!("../../../docs/ai/memory.md")
+        .split_once("## Хранение в SurrealDB")
+        .unwrap()
+        .1
+        .split_once("```toml")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    assert!(source.contains("[runtime.database]"));
+    assert!(resolve(source).unwrap().databases.is_empty());
+    let app = "[[database]]\nid='main'\nmode='external'\nendpoint='ws://localhost:8000'";
+    let config = resolve(&format!("{source}\n{app}")).unwrap();
+    assert_eq!(config.databases.len(), 1);
+    assert_eq!(config.databases["main"].database, "spore");
+
+    for invalid in [
+        "[runtime]\ndatabase='secret-marker'",
+        "[runtime.database]",
+        "[runtime.database]\nendpoint='ws://u:secret-marker@localhost'",
+        "[runtime.database]\nendpoint='ws://localhost'\nusername_env='secret-marker'",
+        "[runtime.database]\nendpoint='ws://localhost'\nid='secret-marker'",
+        "[runtime.database]\nendpoint='ws://localhost'\nmode='embedded'",
+        "[runtime.database]\nendpoint='ws://localhost'\nmetrics=[]",
+        "[runtime.database]\nendpoint='ws://localhost'\nretry=[true, 2, '10ms', '1s', 2, false]",
+    ] {
+        let err = resolve(invalid).err().expect("invalid system database");
+        assert!(err.to_string().contains("runtime.database"), "{err}");
+        assert!(!format!("{err:?}").contains("secret-marker"));
+    }
+}
+
+#[tokio::test]
+async fn unavailable_system_database_fails_preparation() -> anyhow::Result<()> {
+    let address = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    for scheme in ["ws", "http"] {
+        let config = resolve(&format!(
+            "[runtime.database]\nendpoint='{scheme}://{address}/secret-marker'"
+        ))?;
+        let (_shutdown, stop) = tokio::sync::watch::channel(false);
+        let err = runtime::Runtime::new(config)
+            .prepare(stop)
+            .await
+            .err()
+            .expect("unreachable system database");
+        assert!(err.to_string().contains("runtime.database"), "{err}");
+        assert!(!format!("{err:?}").contains("secret-marker"));
+    }
+    Ok(())
 }
 
 #[test]
@@ -503,4 +658,152 @@ id="rx"
     assert_eq!(options["calibrate"].as_bool(), Some(true));
     assert_eq!(config.audio_outputs["speaker"].device, "default");
     assert_eq!(config.audio_inputs["mic"].sample_rate_hz, Some(48000));
+}
+
+#[test]
+fn instance_threads_requires_a_positive_integer() {
+    assert_eq!(resolve(GROUPS).unwrap().instance_threads, None);
+    for value in ["0", "-1", "1.5", "4294967296", "18446744073709551616"] {
+        assert!(resolve(&format!("[runtime]\ninstance_threads={value}")).is_err());
+    }
+    for count in [1, 2, 4] {
+        let config =
+            resolve(&GROUPS.replace("[runtime]", &format!("[runtime]\ninstance_threads={count}")))
+                .unwrap();
+        assert_eq!(config.instance_threads.unwrap().get(), count);
+        let group = &config.groups["front"];
+        assert_eq!((group.scale.min, group.scale.max), (0, 2));
+        assert_ne!(group.new_instance().id, group.new_instance().id);
+    }
+}
+
+#[test]
+fn memory_resources_and_agent_bindings_are_checked_before_startup() {
+    let source = r#"
+        [runtime.database]
+        endpoint = "ws://localhost"
+        [access]
+        mode = "strict"
+        [[model]]
+        id = "chat"
+        engine = "openai-chat"
+        model = "Qwen"
+        base_url = "https://example.invalid/v1/"
+        [[memory]]
+        id = "notes"
+        [memory.limits]
+        max_entries = 5
+        max_entry_bytes = 16
+        max_storage_bytes = 128
+        [memory.extraction]
+        model = "chat"
+        enabled = true
+        conflict = "append"
+        triggers = ["task_completed"]
+        [memory.extraction.limits]
+        max_tokens = 20
+        max_concurrent_tasks = 1
+        timeout_ms = 100
+        [[agent]]
+        id = "helper"
+        model = "chat"
+        instruction = "Help"
+        [[agent.access.model]]
+        id = "chat"
+        actions = ["run"]
+        [[agent.access.memory]]
+        id = "notes"
+        actions = ["read","write"]
+        [[agent.memory]]
+        id = "notes"
+        scope = "user"
+        access = "read-write"
+        recall = "always"
+        max_tokens = 10
+        max_entries = 2
+    "#;
+    let tools = |declaration: &str| {
+        let config = resolve(&source.replace(
+            "[[agent.access.model]]",
+            &format!("{declaration}\n[[agent.access.model]]"),
+        ))
+        .unwrap();
+        config.agents["helper"].tools.clone().unwrap()
+    };
+    assert_eq!(tools(""), ["memory_list", "memory_get", "memory_search"]);
+    assert_eq!(
+        tools("tools=['memory_get','request_input']"),
+        [
+            "memory_get",
+            "request_input",
+            "memory_list",
+            "memory_search"
+        ]
+    );
+    assert!(tools("tools=[]").is_empty());
+    let writes = "tools=['memory_save','memory_update','memory_delete','memory_relate']";
+    assert_eq!(
+        &tools(writes)[..4],
+        [
+            "memory_save",
+            "memory_update",
+            "memory_delete",
+            "memory_relate"
+        ]
+    );
+    assert_eq!(
+        tools(&format!("{writes}\n[agent.permissions]\nread_only=true")),
+        tools("")
+    );
+    assert!(
+        !tools(&format!(
+            "{writes}\n[agent.permissions]\nallow_destructive=false"
+        ))
+        .iter()
+        .any(|id| id == "memory_delete")
+    );
+    assert!(
+        resolve(
+            &source
+                .replace("[[agent]]", &format!("[[agent]]\n{writes}"))
+                .replace("read-write", "read")
+        )
+        .is_err()
+    );
+    for (field, invalid) in [
+        (
+            "[runtime.database]",
+            "[[database]]\nid='db'\nmode='external'",
+        ),
+        ("[[memory]]", "[[memory]]\nid='notes'\n[[memory]]"),
+        ("[[memory]]", "[[memory]]\nid='*'\n[[memory]]"),
+        (
+            "[[agent.memory]]",
+            "[[agent.memory]]\nid='notes'\nscope='shared'\naccess='read'\n[[agent.memory]]",
+        ),
+        (
+            "[[agent.memory]]",
+            "[[agent.memory]]\nid='other'\nscope='agent'\naccess='read'\n[[agent.memory]]",
+        ),
+        (
+            "[[agent.access.memory]]",
+            "[[agent.access.memory]]\nid='other'\nactions=['read']\n[[agent.access.memory]]",
+        ),
+        ("\"read\",\"write\"", "\"read\""),
+        ("\"read\",\"write\"", "\"read\",\"save\""),
+        ("scope = \"user\"", "scope = 'public'"),
+        ("access = \"read-write\"", "access = 'write'"),
+        ("recall = \"always\"", "recall = 'sometimes'"),
+        ("model = \"chat\"", "model = 'missing'"),
+        ("max_storage_bytes = 128", "max_storage_bytes = 8"),
+        ("max_concurrent_tasks = 1", "max_concurrent_tasks = 0"),
+        ("max_entries = 2", "max_entries = 0"),
+        ("max_tokens = 10", "max_tokens = -1"),
+        ("timeout_ms = 100", "timout_ms = 100"),
+    ] {
+        assert!(
+            resolve(&source.replacen(field, invalid, 1)).is_err(),
+            "{invalid}"
+        );
+    }
 }

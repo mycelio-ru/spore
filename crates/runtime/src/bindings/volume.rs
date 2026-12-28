@@ -1,4 +1,5 @@
-use crate::Volumes;
+use super::access;
+use crate::{Volumes, executor::fiber};
 use boa_engine::{
     Context, JsArgs, JsData, JsNativeError, JsResult, JsValue, NativeFunction,
     class::{Class, ClassBuilder},
@@ -25,7 +26,7 @@ fn string(value: &JsValue) -> JsResult<String> {
         })
 }
 
-fn byte_count(value: &JsValue, name: &str) -> JsResult<Option<u64>> {
+pub(super) fn byte_count(value: &JsValue, name: &str) -> JsResult<Option<u64>> {
     if value.is_undefined() {
         return Ok(None);
     }
@@ -55,7 +56,7 @@ fn error(e: impl std::fmt::Display) -> JsNativeError {
     JsNativeError::error().with_message(e.to_string())
 }
 
-fn option(args: &[JsValue], key: &str, ctx: &mut Context) -> JsResult<JsValue> {
+pub(super) fn option(args: &[JsValue], key: &str, ctx: &mut Context) -> JsResult<JsValue> {
     let options = args.get_or_undefined(0);
     if options.is_undefined() {
         return Ok(JsValue::undefined());
@@ -72,16 +73,32 @@ type FilePath = (String, String);
 #[derive(Trace, Finalize, JsData)]
 struct FileHandle(FilePath);
 
-pub(super) fn native_file(value: &JsValue, ctx: &Context) -> JsResult<(Arc<Volume>, String)> {
+pub(super) fn native_file(
+    value: &JsValue,
+    action: &str,
+    ctx: &mut Context,
+) -> JsResult<(Arc<Volume>, String)> {
+    let (_, volume, path) = named_file(value, action, ctx)?;
+    Ok((volume, path))
+}
+
+pub(super) fn named_file(
+    value: &JsValue,
+    action: &str,
+    ctx: &mut Context,
+) -> JsResult<(String, Arc<Volume>, String)> {
     let (id, path) = value
         .as_object()
         .and_then(|o| o.downcast_ref::<FileHandle>().map(|f| f.0.clone()))
         .ok_or_else(|| JsNativeError::typ().with_message("expected a Volume File"))?;
-    Ok((lookup(&id, ctx)?, path))
+    access::enforce(ctx, "volume", &id, action)?;
+    let volume = lookup(&id, ctx)?;
+    Ok((id, volume, path))
 }
 
 fn read(file: &FilePath, args: &[JsValue], text: bool, ctx: &mut Context) -> JsResult<JsPromise> {
     let (id, path) = file.clone();
+    access::enforce(ctx, "volume", &id, "read")?;
     let volume = lookup(&id, ctx)?;
     let offset = byte_count(&option(args, "offset", ctx)?, "offset")?.unwrap_or(0);
     let size = byte_count(&option(args, "size", ctx)?, "size")?;
@@ -104,8 +121,17 @@ fn read(file: &FilePath, args: &[JsValue], text: bool, ctx: &mut Context) -> JsR
     ))
 }
 
+// The initial check already audited admission. Only a revocation changes that decision.
+fn recheck(ctx: &mut Context, id: &str, action: &str) -> JsResult<()> {
+    if access::policy(ctx).permitted("volume", id, action) {
+        return Ok(());
+    }
+    access::enforce(ctx, "volume", id, action)
+}
+
 fn write(file: &FilePath, args: &[JsValue], ctx: &mut Context) -> JsResult<JsPromise> {
     let (id, path) = file.clone();
+    access::enforce(ctx, "volume", &id, "write")?;
     let volume = lookup(&id, ctx)?;
     volume
         .ensure_writable()
@@ -114,9 +140,10 @@ fn write(file: &FilePath, args: &[JsValue], ctx: &mut Context) -> JsResult<JsPro
         .get_or_undefined(0)
         .as_object()
         .ok_or_else(|| JsNativeError::typ().with_message("expected a Uint8Array"))?;
-    let bytes = JsUint8Array::from_object(object)?.to_vec(ctx)?;
+    let bytes = crate::bindings::bytes::copy(JsUint8Array::from_object(object)?, ctx)?;
     Ok(JsPromise::from_async_fn(
-        async move |_| {
+        async move |ctx| {
+            recheck(&mut ctx.borrow_mut(), &id, "write")?;
             let description = format!("write volume '{id}', file '{path}'");
             tokio::task::spawn_blocking(move || volume.write(&path, &bytes))
                 .await
@@ -165,6 +192,7 @@ fn volume_id(this: &JsValue) -> JsResult<String> {
 
 fn find(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let id = volume_id(this)?;
+    access::enforce(ctx, "volume", &id, "list")?;
     let volume = lookup(&id, ctx)?;
     let value = option(args, "filter", ctx)?;
     let filter = if value.is_undefined() {
@@ -177,11 +205,24 @@ fn find(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
         )
     };
 
-    let paths = volume
-        .list()
-        .map_err(|e| error(format!("find volume '{id}': {e}")))?;
+    let pooled = fiber::active();
+    let interrupted = |_| error("volume listing interrupted");
+    let paths = if pooled {
+        let result = fiber::wait(ctx, crate::executor::blocking(move || volume.list()))
+            .map_err(interrupted)?;
+        recheck(ctx, &id, "list")?;
+        result.map_err(error)?
+    } else {
+        volume.list()
+    }
+    .map_err(|e| error(format!("find volume '{id}': {e}")))?;
     let mut files = Vec::new();
-    for path in paths {
+    // Only the owning JS context can build handles and call the filter.
+    for (index, path) in paths.into_iter().enumerate() {
+        if pooled && index > 0 && index % 64 == 0 {
+            fiber::wait(ctx, tokio::task::yield_now()).map_err(interrupted)?;
+            recheck(ctx, &id, "list")?;
+        }
         let entry = file(&id, path, ctx)?;
         if let Some(filter) = &filter {
             let include = filter.call(&JsValue::undefined(), std::slice::from_ref(&entry), ctx)?;
@@ -193,11 +234,19 @@ fn find(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
         }
         files.push(entry);
     }
+    if pooled {
+        recheck(ctx, &id, "list")?;
+    }
     Ok(JsArray::from_iter(files, ctx).into())
 }
 
 fn get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let id = string(args.get_or_undefined(0))?;
+    if !access::visible(ctx, "volume", &id) {
+        return Err(JsNativeError::reference()
+            .with_message(format!("unknown volume '{id}'"))
+            .into());
+    }
     lookup(&id, ctx)?;
     Ok(VolumeClass::from_data(VolumeClass(id), ctx)?.into())
 }

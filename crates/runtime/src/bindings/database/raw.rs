@@ -73,6 +73,7 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
         NativeFunction::from_fn_ptr(|t, a, c| {
             prepare_promise(c, |c| {
                 let scope = session::session(t)?;
+                scope.require(c, "read")?;
                 let target = records::resource(records::target(a.get_or_undefined(0), c)?)?;
                 Ok(JsPromise::from_async_fn(
                     async move |ctx| {
@@ -97,6 +98,7 @@ pub(super) fn query_stats(c: &mut ClassBuilder<'_>) {
         NativeFunction::from_fn_ptr(|t, a, c| {
             prepare_promise(c, |c| {
                 let scope = scope(t)?;
+                scope.require(c, "manage")?;
                 let sql = string(a.get_or_undefined(0))?;
                 let params = value::options(a.get_or_undefined(1), c)?;
                 Ok(JsPromise::from_async_fn(
