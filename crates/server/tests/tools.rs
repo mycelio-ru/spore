@@ -666,11 +666,16 @@ async fn live_tool_does_not_redirect_requests_after_restart() -> Result<()> {
         const queued=code(check("queued"));
         await done();
         await ready();
+        let closing;
         try {
             if(await active!=="UNKNOWN_TOOL_RESULT" || await queued!=="TOOL_UNAVAILABLE") throw Error("old requests");
             const next=await check("next");
             if(next.n!==1 || next.instance===first.instance) throw Error("restart");
+            // done() confirms delivery, so wait for an in-flight call to observe shutdown.
+            closing=code(check("hold"));
+            await ready();
         } finally {await done();}
+        if(await closing!=="UNKNOWN_TOOL_RESULT") throw Error("pending call survived shutdown");
         if(await code(check("closed"))!=="TOOL_UNAVAILABLE") throw Error("not closed");
     "#).await
 }
