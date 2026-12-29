@@ -18,6 +18,7 @@ async fn run_server(config: &str) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_spore"));
     command
         .kill_on_drop(true)
+        .env("NO_COLOR", "1")
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"))
         .args(["serve", "--config", config]);
     support::until_idle(&mut command, Duration::from_secs(15)).await
