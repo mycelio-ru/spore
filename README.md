@@ -75,7 +75,18 @@ make build TARGET=aarch64-unknown-linux-gnu GLIBC=2.31
 
 Для одной архитектуры путь к бинарнику одинаков при всех значениях `GLIBC`. Если нужны оба варианта, сохраните первый перед следующей сборкой.
 
-[GitHub Actions](.github/workflows/build.yml) запускается вручную или при отправке тега `v*`. На раннерах Linux и macOS для x86_64 и ARM64 устанавливаются Zig и cargo-zigbuild, затем выполняется `make build`. После проверки `spore --version` GitHub Actions сохраняет архив `spore-<target>.tar.gz` и файл контрольной суммы `.sha256` в артефактах запуска. ONNX Runtime и библиотеки для GPU устанавливаются на целевой машине.
+### GitHub Actions
+
+| Событие | Действия [Build Spore](.github/workflows/build.yml) |
+|---|---|
+| Push в любую ветку, включая прямой push в `main` | Запускает `make test` на Linux x86_64 |
+| Слияние PR в `main` | После успешных тестов собирает четыре варианта и обновляет [релиз `latest`](https://github.com/mycelio-ru/spore/releases/tag/latest) и его тег, если коммит всё ещё на вершине `main` |
+| Push тега с префиксом `v`, например `v0.1.0` | Собирает четыре варианта и публикует отдельный [версионный релиз](https://github.com/mycelio-ru/spore/releases) с автоматически созданным описанием. Тег и релиз `latest` остаются прежними |
+| [Actions → Build Spore → Run workflow](https://github.com/mycelio-ru/spore/actions/workflows/build.yml) | Собирает четыре варианта без публикации |
+
+Для тестов CI устанавливает FFmpeg и ONNX Runtime CPU и [генерирует тестовые модели](examples/project/inference/README.md#получение-модели). Для сборки Linux и macOS на x86_64 и ARM64 каждый раннер выполняет `make build` и проверяет `spore --version`. Архивы `spore-<target>.tar.gz` и файлы `.sha256` доступны в **Artifacts**. Перед публикацией GitHub Actions проверяет все четыре контрольные суммы.
+
+Для выпуска версии отправьте тег на коммит с нужной версией в `Cargo.toml`. Повторная публикация того же версионного тега завершится ошибкой и сохранит исходные файлы. Для обновления `latest` репозиторий должен разрешать изменение опубликованного релиза и перемещение тега `latest`.
 
 ## Общие сервисы примеров
 
