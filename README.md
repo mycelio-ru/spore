@@ -75,7 +75,11 @@ make build TARGET=aarch64-unknown-linux-gnu GLIBC=2.31
 
 Для одной архитектуры путь к бинарнику одинаков при всех значениях `GLIBC`. Если нужны оба варианта, сохраните первый перед следующей сборкой.
 
-[GitHub Actions](.github/workflows/build.yml) запускается вручную или при отправке тега `v*`. На раннерах Linux и macOS для x86_64 и ARM64 устанавливаются Zig и cargo-zigbuild, затем выполняется `make build`. После проверки `spore --version` GitHub Actions сохраняет архив `spore-<target>.tar.gz` и файл контрольной суммы `.sha256` в артефактах запуска. ONNX Runtime и библиотеки для GPU устанавливаются на целевой машине.
+[Build Spore](.github/workflows/build.yml) собирает Linux x86_64 для pull request в `main` и при отправке изменений в `main`. При отправке тега `v*` или ручном запуске собираются Linux и macOS для x86_64 и ARM64.
+
+Чтобы собрать все четыре варианта без тега, откройте [Actions → Build Spore](https://github.com/mycelio-ru/spore/actions/workflows/build.yml), нажмите **Run workflow**, выберите ветку и подтвердите запуск.
+
+На каждом раннере GitHub Actions устанавливает Zig и cargo-zigbuild, выполняет `make build` и проверяет `spore --version`. В разделе **Artifacts** на странице запуска доступны архив `spore-<target>.tar.gz` и файл контрольной суммы `.sha256` для каждой платформы. ONNX Runtime и библиотеки для GPU устанавливаются на целевой машине.
 
 ## Общие сервисы примеров
 
