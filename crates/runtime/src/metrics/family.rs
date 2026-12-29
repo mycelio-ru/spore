@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use crate::Result;
 use prometheus::{
     Counter, Gauge, Histogram, HistogramOpts, IntCounter, IntGauge, Opts,
     core::{AtomicI64, AtomicU64, Collector, Desc, GenericCounter, GenericGauge, Metric},
@@ -103,19 +103,22 @@ pub(crate) struct Stored(pub Arc<Family>);
 impl Family {
     pub fn new(definition: Definition) -> Result<Self> {
         for label in definition.labels.iter().chain(definition.constants.keys()) {
-            ensure!(!label.starts_with("__"), "reserved label '{label}'");
-            ensure!(
-                definition.kind != Kind::Histogram || label != "le",
-                "reserved histogram label 'le'"
-            );
+            if label.starts_with("__") {
+                return Err(crate::Error::ReservedVariable(format!(
+                    "reserved label '{label}'"
+                )));
+            }
+            if !(definition.kind != Kind::Histogram || label != "le") {
+                return Err(crate::Error::HistogramLabel);
+            }
         }
-        ensure!(
-            definition
-                .labels
-                .iter()
-                .all(|l| !definition.constants.contains_key(l)),
-            "overlapping variable and constant labels"
-        );
+        if !(definition
+            .labels
+            .iter()
+            .all(|l| !definition.constants.contains_key(l)))
+        {
+            return Err(crate::Error::VariableOverlap);
+        };
         let desc = Desc::new(
             definition.name.clone(),
             definition.help.clone(),
@@ -135,10 +138,9 @@ impl Family {
 
     pub fn child(&self, values: &[String]) -> Result<Arc<Series>> {
         let definition = &self.definition;
-        ensure!(
-            values.len() == definition.labels.len(),
-            "wrong number of label values"
-        );
+        if values.len() != definition.labels.len() {
+            return Err(crate::Error::LabelCount);
+        }
         let mut series = self.series.lock().unwrap();
         if let Some(child) = series.get(values) {
             return Ok(child.clone());
@@ -168,10 +170,9 @@ impl Family {
     }
 
     pub fn remove(&self, values: &[String]) -> Result<()> {
-        ensure!(
-            self.series.lock().unwrap().remove(values).is_some(),
-            "series does not exist"
-        );
+        if self.series.lock().unwrap().remove(values).is_none() {
+            return Err(crate::Error::MissingSeries);
+        }
         Ok(())
     }
 

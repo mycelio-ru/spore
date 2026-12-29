@@ -36,7 +36,7 @@ async fn serves_the_documented_specification_without_calling_js() {
     for _ in 0..2 {
         line(&mut logs, "Serving application HTTP").await;
     }
-    let client = spore_http::client(WAIT).unwrap();
+    let client = http::client(WAIT).unwrap();
     let expected: Value = yaml_serde::from_str(code_block(HTTP_DOC, "```yaml\n")).unwrap();
     for (ext, mime) in [("json", "application/json"), ("yaml", "application/yaml")] {
         let url = format!("http://{operator}/openapi.{ext}");

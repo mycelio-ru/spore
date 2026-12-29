@@ -7,10 +7,8 @@ mod session;
 mod streams;
 mod transaction;
 mod value;
-use crate::{
-    databases::Databases,
-    metrics::{MetricCatalog, entities::DatabaseMetrics},
-};
+use crate::metrics::{MetricCatalog, entities::DatabaseMetrics};
+use agent::databases::Databases;
 use boa_engine::{
     Context, JsArgs, JsData, JsError, JsNativeError, JsObject, JsResult, JsValue, NativeFunction,
     class::{Class, ClassBuilder},
@@ -113,7 +111,7 @@ impl MeasuredClient<'_> {
     async fn request<T>(
         &self,
         call: impl std::future::IntoFuture<Output = database::surrealdb::Result<T>>,
-    ) -> anyhow::Result<T> {
+    ) -> crate::Result<T> {
         let request = self.scope.metrics.start(self.operation);
         request.finish(self.scope.db.request(call).await)
     }

@@ -59,7 +59,7 @@ pub(super) fn text(value: &JsValue) -> JsResult<String> {
                 .into()
         })
 }
-pub(super) fn error(e: anyhow::Error) -> boa_engine::JsError {
+pub(super) fn error(e: impl std::fmt::Display) -> boa_engine::JsError {
     JsNativeError::error().with_message(format!("{e:#}")).into()
 }
 fn service(ctx: &Context) -> &Signals {

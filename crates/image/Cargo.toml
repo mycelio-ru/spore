@@ -5,6 +5,6 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+thiserror.workspace = true
 ndarray.workspace = true
-anyhow.workspace = true
-image_codec = { package = "image", version = "0.25.10", default-features = false, features = ["jpeg"] }
+image_codec = { workspace = true, features = ["jpeg"] }

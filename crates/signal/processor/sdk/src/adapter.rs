@@ -1,3 +1,4 @@
+use crate::Error;
 use crate::{Plugin, Ports, Value, ports::WorkerHost, sys::*};
 use std::{
     ffi::{CStr, CString, c_char, c_void},
@@ -51,10 +52,10 @@ pub fn api<P: Plugin>() -> &'static SporeDspApi {
     &Instance::<P>::API
 }
 
-fn control(diag: *mut c_char, cap: usize, f: impl FnOnce() -> Result<(), String>) -> SporeStatus {
+fn control(diag: *mut c_char, cap: usize, f: impl FnOnce() -> Result<(), Error>) -> SporeStatus {
     let (status, msg) = match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(())) => return SPORE_OK,
-        Ok(Err(message)) => (SPORE_INVALID_CONFIG, message),
+        Ok(Err(message)) => (SPORE_INVALID_CONFIG, message.to_string()),
         Err(_) => (SPORE_INTERNAL_ERROR, "DSP plugin panicked".into()),
     };
     if cap != 0 && !diag.is_null() {
@@ -67,7 +68,7 @@ fn control(diag: *mut c_char, cap: usize, f: impl FnOnce() -> Result<(), String>
     status
 }
 
-unsafe fn value(raw: &SporeValue) -> Result<Value, String> {
+unsafe fn value(raw: &SporeValue) -> Result<Value, Error> {
     Ok(unsafe {
         match raw.type_ {
             SPORE_BOOL if raw.data.boolean <= 1 => Value::Bool(raw.data.boolean != 0),
@@ -76,7 +77,7 @@ unsafe fn value(raw: &SporeValue) -> Result<Value, String> {
             SPORE_STRING if !raw.data.string.is_null() => {
                 Value::String(CStr::from_ptr(raw.data.string).into())
             }
-            _ => return Err("invalid DSP scalar".into()),
+            _ => return Err(Error::Invalid("invalid DSP scalar".into())),
         }
     })
 }
@@ -108,7 +109,7 @@ unsafe extern "C" fn create<P: Plugin>(
         let params = params
             .iter()
             .map(|p| unsafe { Ok((CStr::from_ptr(p.name), value(&p.value)?)) })
-            .collect::<Result<Vec<_>, String>>()?;
+            .collect::<Result<Vec<_>, Error>>()?;
         let instance = Box::new(Instance {
             plugin: Arc::new(P::create(&params)?),
             worker: None,
@@ -185,16 +186,16 @@ unsafe extern "C" fn start<P: Plugin>(
     control(diag, cap, || {
         let instance = unsafe { &mut *instance.cast::<Instance<P>>() };
         if instance.worker.is_some() {
-            return Err("worker already running".into());
+            return Err(Error::Invalid("worker already running".into()));
         }
         if host.is_null() || !host.cast::<u32>().is_aligned() {
-            return Err("invalid host API".into());
+            return Err(Error::Invalid("invalid host API".into()));
         }
         let prefix = host.cast::<u32>();
         let size = unsafe { prefix.add(1).read() } as usize;
         let base = std::mem::offset_of!(SporeHostApi, complete);
         if unsafe { prefix.read() } != SPORE_DSP_ABI_VERSION || size < base || !host.is_aligned() {
-            return Err("incompatible host API".into());
+            return Err(Error::Invalid("incompatible host API".into()));
         }
         // Old hosts provide exactly the original prefix. Keep trailing callbacks absent.
         let mut h: SporeHostApi = unsafe { std::mem::zeroed() };
@@ -214,14 +215,14 @@ unsafe extern "C" fn start<P: Plugin>(
             || h.close_output.is_none()
             || h.fail.is_none()
         {
-            return Err("incomplete host API".into());
+            return Err(Error::Invalid("incomplete host API".into()));
         }
         if n != 0
             && (b.is_null()
                 || !b.is_aligned()
                 || n as usize > isize::MAX as usize / size_of::<SporeBinding>())
         {
-            return Err("invalid port bindings".into());
+            return Err(Error::Invalid("invalid port bindings".into()));
         }
         let host = WorkerHost {
             api: h,
@@ -229,11 +230,7 @@ unsafe extern "C" fn start<P: Plugin>(
             count: n,
         };
         let plugin = instance.plugin.clone();
-        instance.worker = Some(
-            thread::Builder::new()
-                .spawn(move || host.run(plugin))
-                .map_err(|e| e.to_string())?,
-        );
+        instance.worker = Some(thread::Builder::new().spawn(move || host.run(plugin))?);
         Ok(())
     })
 }

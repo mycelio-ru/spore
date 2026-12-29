@@ -2,7 +2,7 @@ const radio = SignalDevice.get("hackrf");
 const rx = SignalGraph.get("receiver");
 const tx = SignalGraph.get("transmitter");
 const rxHz = Instance.getVar("rx_hz");
-const txHz = Instance.getVar("tx_hz");
+const txHz = Number(Instance.getVar("tx_hz"));
 if (!Number.isSafeInteger(txHz) || txHz <= 0) throw Error("Run check.py with --ptt SERIAL");
 
 async function checkRx() {

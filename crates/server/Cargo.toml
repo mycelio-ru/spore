@@ -4,34 +4,40 @@ version = { workspace = true }
 edition = { workspace = true }
 publish = false
 
-[features]
-metrics-push = ["metrics-protobuf", "runtime/metrics-push"]
-default = ["metrics-protobuf"]
-metrics-protobuf = ["runtime/metrics-protobuf"]
-coarse-timer = ["runtime/coarse-timer"]
-process = ["runtime/process"]
-cuda = ["runtime/cuda"]
-
 [dependencies]
-axum = { workspace = true, features = ["matched-path"] }
-futures-util.workspace = true
-mime_guess = "2"
-percent-encoding = "2"
+access.workspace = true
+agent.workspace = true
+axum.workspace = true
+channel.workspace = true
+database.workspace = true
+http.workspace = true
+inference.workspace = true
 prometheus.workspace = true
-url.workspace = true
-tokio.workspace = true
-tokio-util = { version = "0.7", features = ["io"] }
-runtime = { path = "../runtime", default-features = false }
-spore-http = { path = "../spore-http" }
-volume = { path = "../volume" }
-serde = { workspace = true }
+runtime.workspace = true
+serde.workspace = true
 serde_json.workspace = true
-yaml_serde.workspace = true
-toml = { workspace = true}
-thiserror = { workspace = true }
-anyhow = { workspace = true }
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
+sha2.workspace = true
+signal.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing-subscriber.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+volume.workspace = true
 
 [dev-dependencies]
+access = { workspace = true, features = ["test-utils"] }
+agent = { workspace = true, features = ["test-utils"] }
+runtime = { workspace = true, features = ["test-utils"] }
+anyhow.workspace = true
+boa_gc.workspace = true
+canvas.workspace = true
+futures-util.workspace = true
+image.workspace = true
+libloading.workspace = true
 protobuf.workspace = true
+signal-processor-abi.workspace = true
+tempfile.workspace = true
+tensor.workspace = true

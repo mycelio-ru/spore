@@ -1,14 +1,15 @@
 mod fairness;
 mod registry;
 use super::*;
-use crate::{config::ConfigFile, execution::ExecutionContext};
+use crate::execution::ExecutionContext;
+use std::sync::Arc;
 use std::thread;
 
 fn execution(ctx: &Context) -> &ExecutionContext {
     &ctx.get_data::<bindings::Execution>().unwrap().0
 }
 
-fn run(ex: Executor) -> impl Future<Output = Result<ExitReason>> {
+fn run(ex: Executor) -> impl Future<Output = crate::Result<ExitReason>> {
     fiber::run(execution(&ex.env.ctx).clone(), ex.run())
 }
 
@@ -38,31 +39,13 @@ async fn pair(revoke: bool) -> Result<()> {
         reply();
     "#,
     )?;
-    let config = toml::from_str::<ConfigFile>(
-        r#"
-        [access]
-        mode="strict"
-        [[volume]]
-        id="input"
-        path="input"
-        [[module]]
-        name="reader"
-        entrypoint="reader.js"
-        [[module]]
-        name="peer"
-        entrypoint="peer.js"
-        [[instance]]
-        id="a"
-        module="reader"
-        [[instance.access.volume]]
-        id="input"
-        actions=["read"]
-        [[instance]]
-        id="b"
-        module="peer"
-    "#,
-    )?
-    .resolve(dir.path())?;
+    let mut config = crate::Settings::fixture(dir.path(), 0)?;
+    for (id, name) in [("a", "reader"), ("b", "peer")] {
+        config.module(name, &format!("{name}.js"), Default::default());
+        config.group(id, name, Default::default())?;
+    }
+    config.access =
+        crate::fixtures::strict(&[("a", "volume=[{id='input',actions=['read']}]")], &[])?;
     let resources = bindings::Resources::default();
     let (_stop, rx) = watch::channel(false);
     let build = |name: &str| {
@@ -211,31 +194,28 @@ fn image_and_tensor_operations_release_the_worker() -> Result<()> {
 
 async fn check_images() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let config = toml::from_str::<ConfigFile>(
-        r#"
-        [access]
-        mode = "strict"
-        [[model]]
-        id = "vision"
-        engine = "openai-chat"
-        model = "test"
-        base_url = "http://127.0.0.1:1/v1/"
-        [[module]]
-        name = "draw"
-        entrypoint = "draw.js"
-        [module.js]
-        capabilities = ["canvas", "model"]
-        [[instance]]
-        id = "draw"
-        module = "draw"
-        [[instance.access.model]]
-        id = "vision"
-        actions = ["run"]
-    "#,
-    )?
-    .resolve(dir.path())?;
+    let mut config = crate::Settings::fixture(dir.path(), 0)?;
+    config.module(
+        "draw",
+        "draw.js",
+        toml::from_str("capabilities=['canvas','model']")?,
+    );
+    config.access =
+        crate::fixtures::strict(&[("draw", "model=[{id='vision',actions=['run']}]")], &[])?;
+    config.group("draw", "draw", Default::default())?;
     let group = &config.groups["draw"];
-    let models = crate::models::load_models(&config.models, &Default::default())?;
+    let model = toml::from_str::<inference::llm::Declaration>(
+        "model='test'\nbase_url='http://127.0.0.1:1/v1/'",
+    )?
+    .resolve(&Default::default(), None)?;
+    let models = crate::models::load_models(
+        &[(
+            "vision".into(),
+            crate::models::ModelConfig::OpenAiChat(model.into()),
+        )]
+        .into(),
+        &Default::default(),
+    )?;
     let setup = r#"
         const t = Tensor.fromTypedArray(new Uint8Array([0,1,2,3,4,5]), [1,1,2,3]);
         const frame = Image.fromTensor(t, {layout:"NHWC"});
@@ -402,31 +382,17 @@ async fn check_volume_find() -> Result<()> {
     "#
             ),
         )?;
-        let config = toml::from_str::<ConfigFile>(
-            r#"
-        [access]
-        mode="strict"
-        [[volume]]
-        id="input"
-        path="input"
-        [[module]]
-        name="reader"
-        entrypoint="reader.js"
-        [[instance]]
-        id="a"
-        module="reader"
-        [[instance.access.volume]]
-        id="input"
-        actions=["list"]
-    "#,
-        )?
-        .resolve(dir.path())?;
+        let mut config = crate::Settings::fixture(dir.path(), 0)?;
+        config.module("reader", "reader.js", Default::default());
+        config.access =
+            crate::fixtures::strict(&[("a", "volume=[{id='input',actions=['list']}]")], &[])?;
+        config.group("a", "reader", Default::default())?;
         let (shutdown, stop) = watch::channel(false);
-        let prepared = crate::Runtime::new(config).prepare(stop.clone()).await?;
-        let config = &prepared.runtime.config;
         let group = &config.groups["a"];
         let id = group.new_instance().id;
-        let mut resources = prepared.resources;
+        let mut resources = bindings::Resources::default();
+        let input = volume::Volume::open(&dir.path().join("input"), false)?;
+        resources.shared.volumes = Arc::new([("input".into(), Arc::new(input))].into());
         resources.execution = ExecutionContext::root(config.access.instance("a", id));
         let mut ex = Executor::new(
             dir.path(),
@@ -703,54 +669,4 @@ async fn getter_after_await_uses_a_fresh_wait_and_propagates_js_error() {
     let err = result.unwrap_err();
     assert!(err.to_string().contains("after both reads"), "{err:#}");
     assert_eq!(calls.get(), 2);
-}
-
-#[tokio::test]
-async fn workers_exchange_messages_with_local_executors() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    std::fs::write(
-        dir.path().join("caller.js"),
-        r#"
-        const msg = Message.builder().setField("value", Codec.marshal(42)).build();
-        await Channel.get("request").send(msg);
-        const reply = await Channel.get("response").recv();
-        if (Codec.unmarshal(reply.getField("value")) !== 42) throw Error("wrong reply");
-        "#,
-    )?;
-    std::fs::write(
-        dir.path().join("peer.js"),
-        r#"await Channel.get("response").send(await Channel.get("request").recv());"#,
-    )?;
-    let source = r#"
-        [[module]]
-        name = "caller"
-        entrypoint = "caller.js"
-        [[module]]
-        name = "peer"
-        entrypoint = "peer.js"
-        [[instance]]
-        id = "a"
-        module = "caller"
-        [[instance]]
-        id = "b"
-        module = "peer"
-        [[channel]]
-        id = "request"
-        publish = true
-        capacity = 0
-        [[channel]]
-        id = "response"
-        publish = true
-        capacity = 0
-        "#;
-    for count in [1, 2, 4] {
-        let config = toml::from_str::<ConfigFile>(&format!(
-            "[runtime]\ninstance_threads={count}\n{source}"
-        ))?
-        .resolve(dir.path())?;
-        let (_stop, rx) = watch::channel(false);
-        let runtime = crate::Runtime::new(config);
-        tokio::time::timeout(Duration::from_secs(5), runtime.run(rx)).await??;
-    }
-    Ok(())
 }

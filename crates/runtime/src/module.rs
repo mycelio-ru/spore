@@ -11,7 +11,7 @@ pub struct Module {
 
 #[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Capability {
+pub enum Capability {
     Console,
     Instance,
     Metric,
@@ -40,12 +40,12 @@ pub(crate) enum Capability {
 pub struct JsOptions {
     pub(crate) capabilities: Option<BTreeSet<Capability>>,
     #[serde(default)]
-    pub(crate) limits: JsLimits,
+    pub limits: JsLimits,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct JsLimits {
+pub struct JsLimits {
     pub max_call_depth: Option<NonZeroUsize>,
     pub max_pending_operations: Option<NonZeroUsize>,
     pub max_timers: Option<NonZeroUsize>,
@@ -57,32 +57,12 @@ pub(crate) struct JsLimits {
 }
 
 fn source_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<NonZeroUsize>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Size {
-        Bytes(NonZeroUsize),
-        Text(String),
-    }
-    let input = match Size::deserialize(d)? {
-        Size::Bytes(n) => return Ok(Some(n)),
-        Size::Text(s) => s,
-    };
-    let bytes = [("MB", 1_000_000), ("KB", 1_000), ("B", 1)]
-        .into_iter()
-        .find_map(|(suffix, factor)| {
-            input
-                .strip_suffix(suffix)?
-                .parse::<usize>()
-                .ok()?
-                .checked_mul(factor)
-        })
+    let input = String::deserialize(d)?;
+    size_bytes(&input)
+        .and_then(|n| usize::try_from(n).ok())
         .and_then(NonZeroUsize::new)
-        .ok_or_else(|| {
-            serde::de::Error::custom(
-                "max_source_size requires positive bytes or a size such as 1MB",
-            )
-        })?;
-    Ok(Some(bytes))
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("max_source_size requires a positive size"))
 }
 
 fn execution_timeout<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
@@ -94,17 +74,39 @@ fn execution_timeout<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Du
     Ok(Some(duration))
 }
 
-pub(crate) fn positive_duration(input: &str) -> Option<Duration> {
-    input
-        .strip_suffix("ms")
-        .and_then(|n| n.parse().ok())
+pub fn size_bytes(input: &str) -> Option<u64> {
+    let split = input.find(|c: char| !c.is_ascii_digit())?;
+    let (number, unit) = input.split_at(split);
+    if !matches!(
+        unit,
+        "B" | "KB" | "MB" | "GB" | "TB" | "Ki" | "KiB" | "Mi" | "MiB" | "Gi" | "GiB" | "Ti" | "TiB"
+    ) {
+        return None;
+    }
+    // parse-size rounds fractional bytes. Only pass whole quantities to it.
+    number.parse::<u64>().ok()?;
+    parse_size::parse_size(input).ok()
+}
+
+pub fn duration_ms(input: &str) -> Option<u64> {
+    let split = input.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+    let (number, unit) = input.split_at(split);
+    if !matches!(unit, "ms" | "s" | "m" | "h" | "d") {
+        return None;
+    }
+    if unit == "ms" {
+        return number.parse().ok();
+    }
+    let duration = humantime::parse_duration(input).ok()?;
+    if duration.subsec_nanos() % 1_000_000 != 0 {
+        return None;
+    }
+    duration.as_millis().try_into().ok()
+}
+
+pub fn positive_duration(input: &str) -> Option<Duration> {
+    duration_ms(input)
         .map(Duration::from_millis)
-        .or_else(|| {
-            input
-                .strip_suffix('s')
-                .and_then(|n| n.parse().ok())
-                .map(Duration::from_secs)
-        })
         .filter(|t| !t.is_zero() && tokio::time::Instant::now().checked_add(*t).is_some())
 }
 
@@ -112,18 +114,19 @@ fn inherit<T: Ord + Copy>(
     name: &str,
     parent: Option<T>,
     requested: &mut Option<T>,
-) -> anyhow::Result<()> {
+) -> crate::Result<()> {
     if let Some(max) = parent {
-        anyhow::ensure!(
-            *requested.get_or_insert(max) <= max,
-            "{name} exceeds module limit"
-        );
+        if *requested.get_or_insert(max) > max {
+            return Err(crate::Error::ModuleLimit(format!(
+                "{name} exceeds module limit"
+            )));
+        }
     }
     Ok(())
 }
 
 impl JsOptions {
-    pub(crate) fn enabled(&self, capability: Capability) -> bool {
+    pub fn enabled(&self, capability: Capability) -> bool {
         use Capability::*;
         let Some(set) = &self.capabilities else {
             return true;
@@ -153,11 +156,11 @@ impl JsOptions {
         )
     }
 
-    pub(crate) fn handler(
+    pub fn handler(
         &self,
         capabilities: Option<BTreeSet<Capability>>,
         limits: JsLimits,
-    ) -> anyhow::Result<Self> {
+    ) -> crate::Result<Self> {
         let capabilities = capabilities.unwrap_or_else(|| {
             [Capability::Console, Capability::Bytes]
                 .into_iter()
@@ -170,20 +173,25 @@ impl JsOptions {
         })
     }
 
-    pub(crate) fn narrow(&self, mut requested: Self) -> anyhow::Result<Self> {
+    pub fn narrow(&self, mut requested: Self) -> crate::Result<Self> {
         if let Some(set) = &requested.capabilities {
             for &cap in set {
-                anyhow::ensure!(
-                    self.enabled(cap),
-                    "JS capability {cap:?} exceeds module permissions"
-                );
+                if !self.enabled(cap) {
+                    return Err(crate::Error::Capability(format!(
+                        "JS capability {cap:?} exceeds module permissions"
+                    )));
+                }
             }
         } else {
             requested.capabilities.clone_from(&self.capabilities);
         }
         let max = self.max_call_depth();
         if let Some(limit) = requested.limits.max_call_depth {
-            anyhow::ensure!(limit.get() <= max, "max_call_depth exceeds maximum {max}");
+            if limit.get() > max {
+                return Err(crate::Error::CallDepth(format!(
+                    "max_call_depth exceeds maximum {max}"
+                )));
+            }
         } else {
             requested.limits.max_call_depth = self.limits.max_call_depth;
         }

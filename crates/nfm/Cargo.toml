@@ -8,7 +8,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-signal-processor-sdk = { path = "../signal/processor/sdk" }
+signal-processor-sdk.workspace = true
 num-complex.workspace = true
 yagi.workspace = true
 
@@ -16,7 +16,7 @@ yagi.workspace = true
 gnuradio = ["dep:cc"]
 
 [build-dependencies]
-cc = { version = "1", optional = true }
+cc = { workspace = true, optional = true }
 
 [[example]]
 name = "nfm_gnuradio"

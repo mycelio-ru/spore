@@ -1,6 +1,6 @@
 use super::bytes::Bytes;
+use crate::Result;
 use crate::signal_graph::Signals;
-use anyhow::{Result, bail, ensure};
 use audio::{AudioInput, AudioOutput, Capture, Device, PcmMode};
 use boa_engine::{
     Context, JsArgs, JsData, JsNativeError, JsResult, JsValue, NativeFunction,
@@ -49,10 +49,9 @@ enum Action {
 
 impl Session {
     fn check(&self) -> Result<()> {
-        ensure!(
-            !self.abort.load(Ordering::Acquire) && self.closing.load(Ordering::Acquire) == 0,
-            "audio session closing"
-        );
+        if !(!self.abort.load(Ordering::Acquire) && self.closing.load(Ordering::Acquire) == 0) {
+            return Err(crate::Error::AudioClosing);
+        }
         Ok(())
     }
 
@@ -65,9 +64,13 @@ impl Session {
         let width = self.mode.frame_bytes()?;
         match action {
             Action::Open => {
-                ensure!(port.is_none(), "audio device already open");
+                if port.is_some() {
+                    return Err(crate::Error::AudioOpen);
+                }
                 *port = Some(if self.input {
-                    ensure!(self.mode.channels == 1, "only mono capture is supported");
+                    if self.mode.channels != 1 {
+                        return Err(crate::Error::Mono);
+                    }
                     let mut input = AudioInput::open(&self.device, self.mode)?;
                     input.start()?;
                     Port::Input(input)
@@ -77,7 +80,7 @@ impl Session {
             }
             Action::Read => {
                 let Some(Port::Input(input)) = port else {
-                    bail!("audio input is not open")
+                    return Err(crate::Error::AudioInput);
                 };
                 let mut bytes = vec![0; input.period_frames().min(4096) * width];
                 loop {
@@ -90,7 +93,7 @@ impl Session {
             }
             Action::Write(data) => {
                 let Some(Port::Output(output)) = port else {
-                    bail!("audio output is not open")
+                    return Err(crate::Error::AudioOutput);
                 };
                 let mut bytes = data.as_slice();
                 loop {
@@ -160,7 +163,7 @@ fn operation(
         async move |ctx| {
             let Some((bytes, capture)) = task
                 .await
-                .map_err(|e| super::signal::error(e.into()))?
+                .map_err(super::signal::error)?
                 .map_err(super::signal::error)?
             else {
                 return Ok(JsValue::undefined());

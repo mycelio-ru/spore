@@ -8,7 +8,7 @@ async fn write_dump(
     volume: Arc<volume::Volume>,
     path: String,
     mut chunks: impl futures_util::Stream<Item = database::surrealdb::Result<Vec<u8>>> + Unpin,
-) -> anyhow::Result<()> {
+) -> crate::Result<()> {
     use tokio::io::AsyncWriteExt;
     let temp = tempfile::NamedTempFile::new()?;
     let (file, temp) = temp.into_parts();
@@ -37,7 +37,7 @@ pub(super) fn methods(c: &mut ClassBuilder<'_>) {
                 let (volume, path) = native_file(a.get_or_undefined(0), "read", c)?;
                 Ok(JsPromise::from_async_fn(
                     async move |_| {
-                        let temp = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+                        let temp = tokio::task::spawn_blocking(move || -> crate::Result<_> {
                             let mut temp = tempfile::NamedTempFile::new()?;
                             volume.read_into(&path, temp.as_file_mut())?;
                             Ok(temp.into_temp_path())

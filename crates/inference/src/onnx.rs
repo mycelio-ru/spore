@@ -1,7 +1,7 @@
 pub(crate) mod library;
 
 use crate::ModelProvider;
-use anyhow::{Context, Result, bail, ensure};
+use crate::Result;
 use ndarray::ArrayViewD;
 use ort::{
     session::{Session, builder::AutoDevicePolicy},
@@ -16,19 +16,16 @@ impl OnnxSession {
     pub(crate) fn open(path: &Path, provider: ModelProvider) -> Result<Self> {
         let cuda = match provider {
             ModelProvider::Cpu => None,
-            #[cfg(feature = "cuda")]
             ModelProvider::Cuda { device_id } => {
-                ensure!(device_id >= 0, "device_id must be nonnegative");
+                if device_id < 0 {
+                    return Err(crate::Error::DeviceId);
+                }
                 Some(
                     ort::ep::CUDA::default()
                         .with_device_id(device_id)
                         .build()
                         .error_on_failure(),
                 )
-            }
-            #[cfg(not(feature = "cuda"))]
-            ModelProvider::Cuda { .. } => {
-                bail!("CUDA support requires a build with the 'cuda' feature")
             }
         };
         let environment = library::init()?;
@@ -37,31 +34,32 @@ impl OnnxSession {
             Some(cuda) => builder
                 .with_execution_providers([cuda])
                 .map_err(ort::Error::<()>::from)
-                .context("register CUDAExecutionProvider")?,
+                .map_err(crate::Error::Cuda)?,
             None => builder
                 .with_auto_device(AutoDevicePolicy::PreferCPU)
                 .map_err(ort::Error::<()>::from)?,
         };
         let session = builder.commit_from_file(path)?;
-        ensure!(
-            session.inputs().len() == 1,
-            "expected one model input, got {}",
-            session.inputs().len()
-        );
-        ensure!(
-            !session.outputs().is_empty(),
-            "expected at least one model output"
-        );
+        if session.inputs().len() != 1 {
+            return Err(crate::Error::InputCount(format!(
+                "expected one model input, got {}",
+                session.inputs().len()
+            )));
+        }
+        if session.outputs().is_empty() {
+            return Err(crate::Error::MissingOutput);
+        }
         for port in session.inputs().iter().chain(session.outputs()) {
-            ensure!(
-                matches!(
-                    port.dtype().tensor_type(),
-                    Some(TensorElementType::Float32 | TensorElementType::Uint8)
-                ),
-                "unsupported type {} for '{}'",
-                port.dtype(),
-                port.name()
-            );
+            if !(matches!(
+                port.dtype().tensor_type(),
+                Some(TensorElementType::Float32 | TensorElementType::Uint8)
+            )) {
+                return Err(crate::Error::PortType(format!(
+                    "unsupported type {} for '{}'",
+                    port.dtype(),
+                    port.name()
+                )));
+            };
         }
         Ok(Self(session))
     }
@@ -75,8 +73,8 @@ impl OnnxSession {
         outputs
             .into_iter()
             .map(|(name, value)| {
-                let tensor =
-                    output_tensor(&value).with_context(|| format!("read ONNX output '{name}'"))?;
+                let tensor = output_tensor(&value)
+                    .map_err(|e| crate::Error::Output(name.to_string(), Box::new(e)))?;
                 Ok((name.to_owned(), tensor))
             })
             .collect()
@@ -85,28 +83,34 @@ impl OnnxSession {
 
 fn validate_input(port: &Outlet, input: &Tensor) -> Result<()> {
     let ValueType::Tensor { ty, shape, .. } = port.dtype() else {
-        bail!("expected a tensor input for '{}'", port.name());
+        return Err(crate::Error::ExpectedTensor(format!(
+            "expected a tensor input for '{}'",
+            port.name()
+        )));
     };
     let name = port.name();
     let actual_type = match input.dtype() {
         DType::Uint8 => TensorElementType::Uint8,
         DType::Float32 => TensorElementType::Float32,
     };
-    ensure!(
-        *ty == actual_type,
-        "input '{name}': expected {ty}, got {actual_type}"
-    );
-    ensure!(
-        shape.len() == input.shape().len(),
-        "input '{name}': expected rank {}, got {}",
-        shape.len(),
-        input.shape().len()
-    );
+    if *ty != actual_type {
+        return Err(crate::Error::InputType(format!(
+            "input '{name}': expected {ty}, got {actual_type}"
+        )));
+    }
+    if shape.len() != input.shape().len() {
+        return Err(crate::Error::InputRank(format!(
+            "input '{name}': expected rank {}, got {}",
+            shape.len(),
+            input.shape().len()
+        )));
+    }
     for (axis, (&expected, &actual)) in shape.iter().zip(input.shape()).enumerate() {
-        ensure!(
-            expected == -1 || usize::try_from(expected) == Ok(actual),
-            "input '{name}' axis {axis}: expected {expected}, got {actual}"
-        );
+        if !(expected == -1 || usize::try_from(expected) == Ok(actual)) {
+            return Err(crate::Error::InputDimension(format!(
+                "input '{name}' axis {axis}: expected {expected}, got {actual}"
+            )));
+        }
     }
     Ok(())
 }
@@ -127,7 +131,7 @@ fn output_tensor(value: &DynValue) -> Result<Tensor> {
     let dtype = value.dtype();
     let shape = dtype
         .tensor_shape()
-        .context("expected tensor output")?
+        .ok_or(crate::Error::OutputTensor)?
         .iter()
         .copied()
         .map(usize::try_from)
@@ -137,7 +141,11 @@ fn output_tensor(value: &DynValue) -> Result<Tensor> {
             Tensor::from_f32(&shape, copy_elements(value, &shape)?)?
         }
         Some(TensorElementType::Uint8) => Tensor::from_u8(&shape, copy_elements(value, &shape)?)?,
-        _ => bail!("unsupported ONNX output type {dtype}"),
+        _ => {
+            return Err(crate::Error::OutputType(format!(
+                "unsupported ONNX output type {dtype}"
+            )));
+        }
     })
 }
 

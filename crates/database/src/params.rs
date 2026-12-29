@@ -1,9 +1,9 @@
 //! Build owned native values for query bindings and record content.
 use crate::Value;
+pub use crate::errors::VectorError;
 use std::sync::Arc;
 use surrealdb::types::{Array, Number};
 use tensor::Tensor;
-use thiserror::Error;
 
 struct SharedBytes(Arc<Vec<u8>>);
 
@@ -21,18 +21,6 @@ pub fn shared_bytes(owner: Arc<Vec<u8>>) -> Value {
 /// Move a snapshot of a mutable byte view into the SDK.
 pub fn owned_bytes(bytes: Vec<u8>) -> Value {
     Value::Bytes(bytes.into())
-}
-
-#[derive(Debug, PartialEq, Eq, Error)]
-pub enum VectorError {
-    #[error("expected a float32 tensor")]
-    Dtype,
-    #[error("expected tensor shape [D] or [1, D] with D > 0")]
-    Shape,
-    #[error("expected a nonempty sequence of packed little-endian float32 values")]
-    PackedLength,
-    #[error("vector coordinate {0} must be finite")]
-    NonFinite(usize),
 }
 
 /// Materialize only the SDK array, in one pass over the visible coordinates.

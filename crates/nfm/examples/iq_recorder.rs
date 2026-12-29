@@ -2,6 +2,7 @@
 #[path = "../src/modes.rs"]
 mod modes;
 
+use signal_processor_sdk::Error;
 use signal_processor_sdk::{Plugin, PortResult, Ports, Property, SamplePort, Value, sys::*};
 use std::{
     ffi::CStr,
@@ -20,11 +21,11 @@ impl Plugin for Recorder {
     )];
     const PARAMS: &'static [Property] = &[Property::new(c"path", SPORE_STRING, SPORE_REQUIRED)];
 
-    fn create(params: &[(&CStr, Value)]) -> Result<Self, String> {
+    fn create(params: &[(&CStr, Value)]) -> Result<Self, Error> {
         let [(_, Value::String(path))] = params else {
-            return Err("expected I/Q path".into());
+            return Err(Error::Invalid("expected I/Q path".into()));
         };
-        Ok(Self(path.to_str().map_err(|e| e.to_string())?.to_owned()))
+        Ok(Self(path.to_str()?.to_owned()))
     }
 
     fn run(&self, ports: Ports<'_>) -> PortResult<()> {

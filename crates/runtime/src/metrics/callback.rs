@@ -1,5 +1,5 @@
 use super::*;
-use anyhow::bail;
+
 use family::Snapshot;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,18 +24,27 @@ pub(crate) struct Callback {
 
 impl Callback {
     pub fn new(descriptors: Vec<Desc>, sender: mpsc::Sender<Request>) -> Result<Self> {
-        ensure!(!descriptors.is_empty(), "collector needs descriptors");
+        if descriptors.is_empty() {
+            return Err(crate::Error::Descriptors);
+        }
         let mut ids = BTreeSet::new();
         let mut dimensions = HashMap::new();
         for d in &descriptors {
-            ensure!(ids.insert(d.id), "duplicate descriptor '{}'", d.fq_name);
-            ensure!(
-                dimensions
-                    .insert(&d.fq_name, d.dim_hash)
-                    .is_none_or(|old| old == d.dim_hash),
-                "inconsistent descriptors for '{}'",
-                d.fq_name
-            );
+            if !ids.insert(d.id) {
+                return Err(crate::Error::DuplicateDescriptor(format!(
+                    "duplicate descriptor '{}'",
+                    d.fq_name
+                )));
+            }
+            if !(dimensions
+                .insert(&d.fq_name, d.dim_hash)
+                .is_none_or(|old| old == d.dim_hash))
+            {
+                return Err(crate::Error::InconsistentDescriptor(format!(
+                    "inconsistent descriptors for '{}'",
+                    d.fq_name
+                )));
+            };
         }
         Ok(Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -54,11 +63,13 @@ impl Callback {
                     reply,
                 })
                 .await
-                .map_err(|_| anyhow::anyhow!("collector owner stopped"))?;
-            received.await.context("collector owner stopped")?
+                .map_err(|_| crate::Error::CollectorStopped)?;
+            received
+                .await
+                .map_err(|source| crate::Error::CollectorLost(Box::new(source)))?
         })
         .await
-        .context("collector timed out")?
+        .map_err(|source| crate::Error::CollectorTimeout(Box::new(source)))?
     }
 }
 
@@ -75,22 +86,24 @@ impl MetricRegistry {
     pub(crate) fn attach(&self, cb: Arc<Callback>) -> Result<()> {
         let mut entries = self.registrations.lock().unwrap();
         for d in &cb.descriptors {
-            ensure!(
-                !d.fq_name.starts_with("spore_") && !entries.native.contains(&d.fq_name),
-                "native metric '{}' is read-only",
-                d.fq_name
-            );
+            if !(!d.fq_name.starts_with("spore_") && !entries.native.contains(&d.fq_name)) {
+                return Err(crate::Error::ReadOnly(format!(
+                    "native metric '{}' is read-only",
+                    d.fq_name
+                )));
+            }
             for label in d
                 .variable_labels
                 .iter()
                 .map(String::as_str)
                 .chain(d.const_label_pairs.iter().map(|p| p.name()))
             {
-                ensure!(
-                    !self.labels.contains_key(label),
-                    "registry label '{label}' conflicts with '{}'",
-                    d.fq_name
-                );
+                if self.labels.contains_key(label) {
+                    return Err(crate::Error::RegistryConflict(format!(
+                        "registry label '{label}' conflicts with '{}'",
+                        d.fq_name
+                    )));
+                }
             }
             for existing in entries
                 .callbacks
@@ -118,7 +131,7 @@ impl MetricRegistry {
             .unwrap()
             .callbacks
             .remove(&id)
-            .context("collector is not registered here")?;
+            .ok_or(crate::Error::NotRegistered)?;
         Ok(())
     }
 
@@ -155,15 +168,16 @@ impl MetricRegistry {
         let mut errors = Vec::new();
         while let Some((cb, result)) = pending.next().await {
             let result = result.and_then(|batch| {
-                ensure!(
-                    self.registrations
-                        .lock()
-                        .unwrap()
-                        .callbacks
-                        .get(&cb.id)
-                        .is_some_and(|active| Arc::ptr_eq(active, &cb)),
-                    "collector was unregistered"
-                );
+                if !(self
+                    .registrations
+                    .lock()
+                    .unwrap()
+                    .callbacks
+                    .get(&cb.id)
+                    .is_some_and(|active| Arc::ptr_eq(active, &cb)))
+                {
+                    return Err(crate::Error::Unregistered);
+                };
                 self.merge_batch(&mut families, batch)
             });
             if let Err(e) = result {
@@ -196,27 +210,26 @@ impl MetricRegistry {
                 f.name = format!("{prefix}_{}", f.name);
             }
             if let Some(prev) = families.get(&f.name) {
-                ensure!(
-                    prev.kind == f.kind && prev.help == f.help,
-                    "inconsistent family '{}'",
-                    f.name
-                );
+                if !(prev.kind == f.kind && prev.help == f.help) {
+                    return Err(crate::Error::InconsistentFamily(format!(
+                        "inconsistent family '{}'",
+                        f.name
+                    )));
+                }
             }
             let reserved = match f.kind {
                 prometheus::proto::MetricType::HISTOGRAM => Some("le"),
                 prometheus::proto::MetricType::SUMMARY => Some("quantile"),
                 _ => None,
             };
-            ensure!(
-                !reserved.is_some_and(|l| self.labels.contains_key(l)),
-                "reserved registry label"
-            );
+            if reserved.is_some_and(|l| self.labels.contains_key(l)) {
+                return Err(crate::Error::ReservedLabel);
+            }
             for (sample, _) in &mut f.samples {
                 for (k, v) in &self.labels {
-                    ensure!(
-                        !sample.label.iter().any(|label| label.name() == k),
-                        "registry and family have overlapping labels"
-                    );
+                    if sample.label.iter().any(|label| label.name() == k) {
+                        return Err(crate::Error::LabelOverlap);
+                    }
                     let mut pair = prometheus::proto::LabelPair::new();
                     pair.set_name(k.clone());
                     pair.set_value(v.clone());
@@ -240,7 +253,9 @@ impl MetricRegistry {
 
     pub(crate) async fn complete(&self, timeout: Duration) -> Result<Vec<Snapshot>> {
         let (families, errors) = self.collect_snapshots(timeout).await;
-        ensure!(errors.is_empty(), "{}", errors.join(", "));
+        if !errors.is_empty() {
+            return Err(crate::Error::MetricLabel(errors.join(", ")));
+        }
         Ok(families)
     }
 
@@ -256,13 +271,17 @@ impl MetricRegistry {
 
 pub(super) fn compatible(existing: &Desc, next: &Desc) -> Result<()> {
     if existing.fq_name == next.fq_name {
-        ensure!(
-            existing.dim_hash == next.dim_hash,
-            "incompatible descriptor '{}'",
-            next.fq_name
-        );
+        if existing.dim_hash != next.dim_hash {
+            return Err(crate::Error::DescriptorConflict(format!(
+                "incompatible descriptor '{}'",
+                next.fq_name
+            )));
+        }
         if existing.id == next.id {
-            bail!("descriptor '{}' already registered", next.fq_name);
+            return Err(crate::Error::AlreadyRegistered(format!(
+                "descriptor '{}' already registered",
+                next.fq_name
+            )));
         }
     }
     Ok(())

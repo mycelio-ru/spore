@@ -1,5 +1,5 @@
 use super::{Descriptor, Native, Plugin, PortBinding, Value, host::Host};
-use anyhow::{Context, Result};
+use crate::Result;
 use signal_processor_abi::{SPORE_CANCELLED, SporeStatus};
 use std::{
     collections::BTreeMap,
@@ -16,7 +16,9 @@ use tokio::sync::oneshot;
 type Command = Box<dyn FnOnce(&mut Native) + Send>;
 type Reply<T> = oneshot::Receiver<Result<T>>;
 async fn receive<T>(reply: Reply<T>) -> Result<T> {
-    reply.await.context("DSP control worker stopped")?
+    reply
+        .await
+        .map_err(|source| crate::Error::Control(Box::new(source)))?
 }
 
 struct Control {
@@ -118,11 +120,15 @@ impl SignalProcessor {
         *self.0.current.lock().unwrap() = Some(host);
         Ok(())
     }
-    pub(crate) fn completion(&self) -> tokio::sync::watch::Receiver<Option<Result<(), String>>> {
+    pub(crate) fn completion(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<Result<(), std::sync::Arc<crate::Error>>>> {
         match self.0.current.lock().unwrap().as_ref() {
             Some(host) => host.done.subscribe(),
             // A native handle can stop the processor before the graph handles the disconnect.
-            None => tokio::sync::watch::channel(Some(Err("stopped outside the graph".into()))).1,
+            None => {
+                tokio::sync::watch::channel(Some(Err(std::sync::Arc::new(crate::Error::Stopped)))).1
+            }
         }
     }
     pub fn stop(&mut self) -> Result<()> {
@@ -144,10 +150,9 @@ impl SignalProcessor {
         let epoch = self.0.epoch.clone();
         let submitted = epoch.load(Ordering::SeqCst);
         receive(self.submit(move |n| {
-            anyhow::ensure!(
-                epoch.load(Ordering::SeqCst) == submitted,
-                "DSP set cancelled by stop"
-            );
+            if epoch.load(Ordering::SeqCst) != submitted {
+                return Err(crate::Error::SetCancelled);
+            }
             n.set(&name, &value)
         }))
     }

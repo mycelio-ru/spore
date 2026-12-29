@@ -3,11 +3,11 @@ pub use control::SignalProcessor;
 mod descriptor;
 mod host;
 mod stream;
-pub use descriptor::{Descriptor, Port, Property, Value};
+pub use descriptor::{Descriptor, Port, Property, Value, frequency_hz};
 pub use host::PortBinding;
 pub use stream::{ReadId, Stream, StreamQueue};
 
-use anyhow::{Context, Result, bail, ensure};
+use crate::Result;
 use libloading::Library;
 use signal_processor_abi::*;
 use std::{
@@ -37,42 +37,45 @@ impl Plugin {
             let library = Library::new(path)?;
             let init = library
                 .get::<unsafe extern "C" fn() -> *const SporeDspApi>(c"init")
-                .context("missing DSP entry point init")?;
+                .map_err(|source| crate::Error::EntryPoint(Box::new(source)))?;
             let table = init();
-            ensure!(
-                !table.is_null() && table.cast::<u32>().is_aligned(),
-                "init returned an invalid table"
-            );
+            if !(!table.is_null() && table.cast::<u32>().is_aligned()) {
+                return Err(crate::Error::InvalidTable);
+            }
             // A foreign version may supply only this prefix, with weaker alignment.
             let prefix = table.cast::<u32>();
             let version = prefix.read();
-            ensure!(
-                version == SPORE_DSP_ABI_VERSION,
-                "unsupported DSP ABI {version}, expected {SPORE_DSP_ABI_VERSION}"
-            );
+            if version != SPORE_DSP_ABI_VERSION {
+                return Err(crate::Error::Version(format!(
+                    "unsupported DSP ABI {version}, expected {SPORE_DSP_ABI_VERSION}"
+                )));
+            }
             let size = prefix.add(1).read() as usize;
-            ensure!(
-                size >= size_of::<SporeDspApi>() && table.is_aligned(),
-                "invalid DSP API size or alignment ({size} bytes)"
-            );
+            if !(size >= size_of::<SporeDspApi>() && table.is_aligned()) {
+                return Err(crate::Error::ApiSize(format!(
+                    "invalid DSP API size or alignment ({size} bytes)"
+                )));
+            }
             let api = table.read();
-            ensure!(
-                api.create.is_some()
-                    && api.destroy.is_some()
-                    && api.start.is_some()
-                    && api.stop.is_some(),
-                "incomplete DSP lifecycle table"
-            );
+            if !(api.create.is_some()
+                && api.destroy.is_some()
+                && api.start.is_some()
+                && api.stop.is_some())
+            {
+                return Err(crate::Error::Lifecycle);
+            };
             let descriptor = Descriptor::copy(api.descriptor)?;
             for (name, variable) in &descriptor.variables {
-                ensure!(
-                    variable.flags & SPORE_READ_ONLY == 0 || api.get.is_some(),
-                    "variable '{name}' requires get"
-                );
-                ensure!(
-                    variable.flags & SPORE_WRITE_ONLY == 0 || api.set.is_some(),
-                    "variable '{name}' requires set"
-                );
+                if !(variable.flags & SPORE_READ_ONLY == 0 || api.get.is_some()) {
+                    return Err(crate::Error::GetRequired(format!(
+                        "variable '{name}' requires get"
+                    )));
+                }
+                if !(variable.flags & SPORE_WRITE_ONLY == 0 || api.set.is_some()) {
+                    return Err(crate::Error::SetRequired(format!(
+                        "variable '{name}' requires set"
+                    )));
+                }
             }
             Ok(Self {
                 api,
@@ -83,29 +86,53 @@ impl Plugin {
     }
 
     fn create(self: &Arc<Self>, id: &str, params: &toml::Table) -> Result<SignalProcessor> {
-        for name in params.keys() {
-            ensure!(
-                self.descriptor.params.contains_key(name),
-                "unknown startup parameter '{name}'"
-            );
-        }
+        let mut remaining: BTreeMap<_, _> = params.iter().map(|(k, v)| (k.as_str(), v)).collect();
         let mut values = Vec::new();
         for (name, spec) in &self.descriptor.params {
-            let value = match params.get(name) {
+            let hz = spec.unit.as_deref() == Some("Hz") && spec.value_type == SPORE_I64;
+            let key = if hz {
+                name.strip_suffix("_hz").unwrap_or(name)
+            } else {
+                name
+            };
+            let value = match remaining.remove(key) {
                 Some(raw) => {
-                    Value::from_toml(raw).with_context(|| format!("parameter '{name}'"))?
+                    if hz {
+                        let n = raw
+                            .as_str()
+                            .and_then(frequency_hz)
+                            .and_then(|n| i64::try_from(n).ok())
+                            .ok_or_else(|| {
+                                crate::Error::FrequencyParameter(format!(
+                                    "invalid frequency parameter '{key}'"
+                                ))
+                            })?;
+                        Value::Integer(n)
+                    } else {
+                        Value::from_toml(raw).map_err(|source| {
+                            crate::Error::Parameter(format!("parameter '{key}'"), Box::new(source))
+                        })?
+                    }
                 }
                 None if spec.flags == SPORE_REQUIRED => {
-                    bail!("missing required parameter '{name}'")
+                    return Err(crate::Error::ParameterRequired(format!(
+                        "missing required parameter '{name}'"
+                    )));
                 }
                 None => match &spec.default_value {
                     Some(default) => default.clone(),
                     None => continue,
                 },
             };
-            spec.check(&value)
-                .with_context(|| format!("parameter '{name}'"))?;
+            spec.check(&value).map_err(|source| {
+                crate::Error::Parameter(format!("parameter '{name}'"), Box::new(source))
+            })?;
             values.push((CString::new(name.as_str())?, value));
+        }
+        if let Some((name, _)) = remaining.first_key_value() {
+            return Err(crate::Error::UnknownParameter(format!(
+                "unknown startup parameter '{name}'"
+            )));
         }
         SignalProcessor::new(id, self.clone(), values)
     }
@@ -133,8 +160,8 @@ impl Plugin {
                 cap,
             )
         })
-        .context("create")?;
-        NonNull::new(instance).context("create returned success with a null instance")
+        .map_err(|source| crate::Error::Create(Box::new(source)))?;
+        NonNull::new(instance).ok_or(crate::Error::NullInstance)
     }
 }
 
@@ -143,10 +170,10 @@ fn call(invoke: impl FnOnce(*mut c_char, usize) -> SporeStatus) -> Result<()> {
     let status = invoke(buffer.as_mut_ptr().cast(), buffer.len());
     if status != SPORE_OK {
         let n = buffer.iter().position(|&b| b == 0).unwrap_or(buffer.len());
-        bail!(
+        return Err(crate::Error::Status(format!(
             "DSP status {status}: {}",
             String::from_utf8_lossy(&buffer[..n])
-        );
+        )));
     }
     Ok(())
 }
@@ -168,10 +195,9 @@ impl Native {
         if let Some(instance) = self.instance {
             return Ok(instance);
         }
-        let instance = self
-            .plugin
-            .allocate(&self.params)
-            .with_context(|| format!("signal-processor '{}'", self.id))?;
+        let instance = self.plugin.allocate(&self.params).map_err(|source| {
+            crate::Error::Processor(format!("signal-processor '{}'", self.id), Box::new(source))
+        })?;
         self.instance = Some(instance);
         Ok(instance)
     }
@@ -186,8 +212,12 @@ impl Native {
         if self.running.is_some() {
             return Ok(());
         }
-        let running = host::Running::new(self.descriptor(), ports)
-            .with_context(|| format!("signal-processor '{}' bindings", self.id))?;
+        let running = host::Running::new(self.descriptor(), ports).map_err(|source| {
+            crate::Error::Bindings(
+                format!("signal-processor '{}' bindings", self.id),
+                Box::new(source),
+            )
+        })?;
         let instance = self.instance()?;
         let result = call(|diag, cap| unsafe {
             self.plugin.api.start.unwrap()(
@@ -202,7 +232,12 @@ impl Native {
         if let Err(error) = result {
             running.cancel();
             self.destroy();
-            return Err(error).with_context(|| format!("signal-processor '{}' start", self.id));
+            return Err(error).map_err(|source| {
+                crate::Error::Start(
+                    format!("signal-processor '{}' start", self.id),
+                    Box::new(source),
+                )
+            });
         }
         self.running = Some(running);
         Ok(())
@@ -215,7 +250,10 @@ impl Native {
             unsafe { self.plugin.api.stop.unwrap()(self.instance.unwrap().as_ptr()) };
             self.destroy();
             if let Some(diagnostic) = running.failure() {
-                bail!("signal-processor '{}': {diagnostic}", self.id);
+                return Err(crate::Error::ProcessorFailure(format!(
+                    "signal-processor '{}': {diagnostic}",
+                    self.id
+                )));
             }
         }
         Ok(())
@@ -229,8 +267,10 @@ impl Native {
                 .descriptor
                 .variables
                 .get(name)
-                .context("unknown variable")?;
-            ensure!(spec.flags & SPORE_READ_ONLY != 0, "write-only variable");
+                .ok_or(crate::Error::Variable)?;
+            if spec.flags & SPORE_READ_ONLY == 0 {
+                return Err(crate::Error::WriteOnly);
+            }
             let key = CString::new(name)?;
             let mut raw = SporeValue {
                 type_: 0,
@@ -243,7 +283,12 @@ impl Native {
             spec.check(&value)?;
             Ok(value)
         })();
-        result.with_context(|| format!("signal-processor '{}' get '{name}'", self.id))
+        result.map_err(|source| {
+            crate::Error::Get(
+                format!("signal-processor '{}' get '{name}'", self.id),
+                Box::new(source),
+            )
+        })
     }
 
     pub fn set(&mut self, name: &str, value: &Value) -> Result<()> {
@@ -254,8 +299,10 @@ impl Native {
                 .descriptor
                 .variables
                 .get(name)
-                .context("unknown variable")?;
-            ensure!(spec.flags & SPORE_WRITE_ONLY != 0, "read-only variable");
+                .ok_or(crate::Error::Variable)?;
+            if spec.flags & SPORE_WRITE_ONLY == 0 {
+                return Err(crate::Error::ReadOnly);
+            }
             spec.check(value)?;
             let key = CString::new(name)?;
             call(|diag, cap| unsafe {
@@ -268,7 +315,12 @@ impl Native {
                 )
             })
         })();
-        result.with_context(|| format!("signal-processor '{}' set '{name}'", self.id))
+        result.map_err(|source| {
+            crate::Error::Set(
+                format!("signal-processor '{}' set '{name}'", self.id),
+                Box::new(source),
+            )
+        })
     }
 }
 
@@ -301,7 +353,12 @@ pub fn load(
             };
             library.create(id, &settings.params)
         })()
-        .with_context(|| format!("signal-processor '{id}' ({})", settings.path.display()))?;
+        .map_err(|source| {
+            crate::Error::Plugin(
+                format!("signal-processor '{id}' ({})", settings.path.display()),
+                Box::new(source),
+            )
+        })?;
         processors.insert(id.clone(), processor);
     }
     Ok(processors)

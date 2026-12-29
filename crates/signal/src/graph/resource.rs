@@ -1,6 +1,6 @@
 use super::device::{Capture, Device, Transmit};
+use crate::Result;
 use crate::processor::{Descriptor, PortBinding, SignalProcessor};
-use anyhow::{Context, Result};
 use signal_processor_abi::SporeStatus;
 use std::collections::BTreeMap;
 use tokio::sync::watch;
@@ -31,16 +31,18 @@ impl Resource {
                 let Some(PortBinding::Output(stream) | PortBinding::Input(stream)) =
                     ports.into_values().next()
                 else {
-                    anyhow::bail!("{name}: missing device binding");
+                    return Err(crate::Error::Binding(format!(
+                        "{name}: missing device binding"
+                    )));
                 };
                 h.start(stream, capture, tx)
                     .await
-                    .with_context(|| name.to_owned())
+                    .map_err(|source| crate::Error::Device(name.to_owned(), Box::new(source)))
             }
         }
     }
 
-    pub fn completion(&self) -> watch::Receiver<Option<Result<(), String>>> {
+    pub fn completion(&self) -> watch::Receiver<Option<Result<(), std::sync::Arc<crate::Error>>>> {
         match self {
             Self::Processor(p) => p.completion(),
             Self::Device(h) => h.completion(),

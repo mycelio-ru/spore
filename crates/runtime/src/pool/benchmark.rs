@@ -2,7 +2,7 @@
 mod capacity;
 
 use super::*;
-use crate::config::ConfigFile;
+use anyhow::{Context, Result};
 use boa_engine::{JsResult, JsValue, NativeFunction, js_string};
 use std::{cell::Cell, time::Duration};
 
@@ -139,34 +139,21 @@ async fn measure(mode: Mode, threads: usize) -> Result<[f64; 12]> {
     std::fs::write(dir.path().join("worker.js"), WORK)?;
     let busy = matches!(mode, Mode::Busy);
     let count = COUNT + usize::from(busy);
-    let config = toml::from_str::<ConfigFile>(&format!(
-        r#"
-        [runtime]
-        instance_threads={threads}
-        [[module]]
-        name="worker"
-        entrypoint="worker.js"
-        [[instance]]
-        id="workers"
-        module="worker"
-        [[instance.vars]]
-        rounds={ROUNDS}
-        [[instance.scheduler]]
-        min={count}
-        max={count}
-        restart={{policy="never"}}
-        [[channel]]
-        id="busy"
-        capacity=1
-        publish=true
-    "#
-    ))?
-    .resolve(dir.path())?;
+    let mut config = crate::Settings::fixture(dir.path(), threads)?;
+    config.module("worker", "worker.js", Default::default());
+    let group = config.group("workers", "worker", Default::default())?;
+    group.vars.insert("rounds".into(), (ROUNDS as i64).into());
+    group.scale = crate::instance::Scale {
+        min: count,
+        max: count,
+    };
+    group.restart.policy = crate::scheduler::RestartPolicy::Never;
+    config.channel("busy", 1);
     let runtime = Runtime::new(config);
     let started = runtime.channel("busy").unwrap();
     let (shutdown, mut stop) = watch::channel(false);
     let (tx, mut requests) = mpsc::unbounded_channel();
-    let mut prepared = runtime.prepare(stop.clone()).await?;
+    let mut prepared = runtime.bind(Default::default(), &stop).await?;
     prepared.resources.shared.probe = Some(Probe::Load(tx));
     let run = prepared.run(stop.clone());
     let start = Instant::now();
@@ -243,7 +230,7 @@ async fn measure(mode: Mode, threads: usize) -> Result<[f64; 12]> {
         }
         Ok::<_, anyhow::Error>(row)
     };
-    let ((), row) = tokio::try_join!(run, driver)?;
+    let ((), row) = tokio::try_join!(async { run.await.map_err(anyhow::Error::from) }, driver)?;
     Ok(row)
 }
 

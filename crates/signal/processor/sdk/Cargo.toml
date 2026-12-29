@@ -5,7 +5,8 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-signal-processor-abi = { path = "../abi" }
+thiserror.workspace = true
+signal-processor-abi.workspace = true
 
 [[example]]
 name = "gain"

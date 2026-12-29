@@ -1,3 +1,4 @@
+use super::access::denied_error as denied;
 use super::*;
 use crate::{
     access::Access,
@@ -14,7 +15,6 @@ use crate::{
         task::{artifact, worker},
     },
 };
-use access::denied_error as denied;
 use boa_engine::object::builtins::JsArray;
 use serde_json::Value;
 

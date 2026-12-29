@@ -199,11 +199,11 @@ impl Reader {
         &self,
         active: Subscription,
         ctx: &std::cell::RefCell<&mut Context>,
-    ) -> Result<Option<(Subscription, Arc<agent::Event>)>, crate::error::SporeError> {
+    ) -> Result<Option<(Subscription, Arc<agent::Event>)>, crate::errors::SporeError> {
         match &self.record {
             Task::Local(record) => {
                 let caller = access::policy(&ctx.borrow()).clone();
-                record.next_event(&caller, active).await
+                record.next_event(&caller, active).await.map_err(Into::into)
             }
             Task::ById(owner, id, ..) => {
                 use crate::agents::requests::{Command, Reply};

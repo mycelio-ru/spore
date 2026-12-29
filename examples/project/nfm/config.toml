@@ -15,7 +15,7 @@ id = "nfm"
 path = "../../../target/debug/libnfm.so"
 
 [signal-processor.params]
-freq_hz = 433_512_500
+freq = "433512500Hz"
 
 [[channel]]
 id = "iq"

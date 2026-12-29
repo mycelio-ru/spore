@@ -1,4 +1,5 @@
 //! Publish one RMS value per complete 100 ms of mono PCM.
+use signal_processor_sdk::Error;
 use signal_processor_sdk::{Plugin, PortResult, Ports, SamplePort, Value, sys::*};
 use std::ffi::CStr;
 
@@ -27,7 +28,7 @@ impl Plugin for Level {
         }],
     )];
 
-    fn create(_: &[(&CStr, Value)]) -> Result<Self, String> {
+    fn create(_: &[(&CStr, Value)]) -> Result<Self, Error> {
         Ok(Self)
     }
 

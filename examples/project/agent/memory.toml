@@ -5,8 +5,8 @@ level = "info"
 endpoint = "ws://127.0.0.1:18000"
 namespace = "examples"
 database = "agent"
-username_env = "SPORE_DB_TEST_USER"
-password_env = "SPORE_DB_TEST_EDITOR_PASSWORD"
+username = "${SPORE_DB_TEST_USER}"
+password = "${SPORE_DB_TEST_EDITOR_PASSWORD}"
 
 [access]
 mode = "strict"

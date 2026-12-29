@@ -10,7 +10,7 @@ use boa_engine::{
     property::Attribute,
 };
 use boa_gc::{Finalize, Trace};
-use spore_http::{ClientBody, NamedClient, http::Method};
+use http::{ClientBody, NamedClient, http::Method};
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(crate) type Clients = Arc<BTreeMap<String, Arc<NamedClient>>>;
@@ -79,6 +79,18 @@ fn error(e: impl std::fmt::Display) -> JsNativeError {
     JsNativeError::error().with_message(e.to_string())
 }
 
+fn transport_error(cause: http::Error) -> JsNativeError {
+    use std::error::Error;
+    let mut message = cause.to_string();
+    let mut source = cause.source();
+    while let Some(next) = source {
+        message.push_str(": ");
+        message.push_str(&next.to_string());
+        source = next.source();
+    }
+    error(message)
+}
+
 fn named(this: &JsValue, ctx: &mut Context) -> JsResult<Arc<NamedClient>> {
     let (id, client) = this
         .as_object()
@@ -131,7 +143,7 @@ fn prepare(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsPr
             let response = client
                 .request(method, &target, &query, headers, body)
                 .await
-                .map_err(|e| error(format!("{e:#}")))?;
+                .map_err(transport_error)?;
             let (parts, data) = response.into_parts();
             let ctx = &mut ctx.borrow_mut();
             let obj = JsObject::with_null_proto();
@@ -171,7 +183,7 @@ impl Class for HttpClient {
                     let session = client
                         .connect_websocket(&target, owner)
                         .await
-                        .map_err(|e| error(format!("{e:#}")))?;
+                        .map_err(transport_error)?;
                     super::websocket::Socket::wrap(session, &mut ctx.borrow_mut())
                 }),
             );
@@ -198,17 +210,14 @@ impl Class for HttpClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ConfigFile;
 
     #[test]
     fn retained_handle_checks_current_policy_before_use() -> anyhow::Result<()> {
-        let config =
-            toml::from_str::<ConfigFile>("[access]\nmode='strict'\n[[http-client]]\nid='api'")?
-                .resolve(".".as_ref())?;
+        let access = crate::fixtures::strict(&[], &[])?;
         let ctx = &mut Context::default();
         crate::bindings::errors::register(ctx, false).unwrap();
         ctx.insert_data(crate::bindings::Execution(
-            crate::execution::ExecutionContext::root(config.access.anonymous()),
+            crate::execution::ExecutionContext::root(access.anonymous()),
         ));
         access::register(ctx).unwrap();
         ctx.register_global_class::<crate::bindings::websocket::Socket>()
@@ -218,7 +227,7 @@ mod tests {
         let handle = HttpClient::from_data(
             HttpClient {
                 id: "api".into(),
-                client: Arc::new(config.http_clients["api"].build()?),
+                client: Arc::new(http::ClientOptions::default().build()?),
             },
             ctx,
         )

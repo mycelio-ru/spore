@@ -1,5 +1,5 @@
+use crate::Result;
 use crate::{PcmMode, alsa::Pcm};
-use anyhow::Result;
 
 pub struct AudioOutput(pub(super) Pcm);
 

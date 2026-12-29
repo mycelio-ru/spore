@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail, ensure};
+use crate::Result;
 use signal_processor_abi::*;
 use std::{
     collections::BTreeMap,
@@ -13,6 +13,32 @@ pub enum Value {
     Integer(i64),
     Real(f64),
     String(CString),
+}
+
+/// Parse an exact number of hertz. SI prefixes have the same decimal scale as bytes.
+pub fn frequency_hz(text: &str) -> Option<u64> {
+    let value = text.strip_suffix("Hz")?;
+    let split = value
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(value.len());
+    let (number, unit) = value.split_at(split);
+    let places = match unit {
+        "" => 0,
+        "k" => 3,
+        "M" => 6,
+        "G" => 9,
+        _ => return None,
+    };
+    if let Some((whole, fraction)) = number.split_once('.') {
+        if whole.is_empty()
+            || fraction.is_empty()
+            || fraction.contains('.')
+            || fraction.len() > places
+        {
+            return None;
+        }
+    }
+    parse_size::parse_size(value).ok()
 }
 
 fn type_name(tag: u32) -> &'static str {
@@ -32,7 +58,7 @@ impl Value {
             toml::Value::Integer(v) => Self::Integer(*v),
             toml::Value::Float(v) if v.is_finite() => Self::Real(*v),
             toml::Value::String(v) => Self::String(CString::new(v.as_str())?),
-            _ => bail!("expected a boolean, integer, finite float or string"),
+            _ => return Err(crate::Error::ValueType),
         })
     }
 
@@ -53,24 +79,33 @@ impl Value {
 
     // The trusted plugin supplies a valid union member for the tag and live C strings.
     pub(super) unsafe fn copy(raw: &SporeValue, expected: u32) -> Result<Self> {
-        ensure!(
-            raw.type_ == expected,
-            "expected type {expected}, got {}",
-            raw.type_
-        );
+        if raw.type_ != expected {
+            return Err(crate::Error::TypeMismatch(format!(
+                "expected type {expected}, got {}",
+                raw.type_
+            )));
+        }
         unsafe {
             Ok(match raw.type_ {
                 SPORE_BOOL => {
-                    ensure!(raw.data.boolean <= 1, "invalid boolean");
+                    if raw.data.boolean > 1 {
+                        return Err(crate::Error::Boolean);
+                    }
                     Self::Bool(raw.data.boolean == 1)
                 }
                 SPORE_I64 => Self::Integer(raw.data.integer),
                 SPORE_F64 => {
-                    ensure!(raw.data.real.is_finite(), "non-finite float");
+                    if !raw.data.real.is_finite() {
+                        return Err(crate::Error::Finite);
+                    }
                     Self::Real(raw.data.real)
                 }
                 SPORE_STRING => Self::String(CString::new(text(raw.data.string)?)?),
-                tag => bail!("unknown value type {tag}"),
+                tag => {
+                    return Err(crate::Error::UnknownType(format!(
+                        "unknown value type {tag}"
+                    )));
+                }
             })
         }
     }
@@ -89,31 +124,29 @@ pub struct Property {
 
 impl Property {
     pub(super) fn check(&self, value: &Value) -> Result<()> {
-        ensure!(
-            value.raw().type_ == self.value_type,
-            "expected type {}, got {}",
-            type_name(self.value_type),
-            type_name(value.raw().type_)
-        );
-        if let Value::String(text) = value {
-            text.to_str().context("invalid UTF-8 string")?;
+        if value.raw().type_ != self.value_type {
+            return Err(crate::Error::TypeMismatch(format!(
+                "expected type {}, got {}",
+                type_name(self.value_type),
+                type_name(value.raw().type_)
+            )));
         }
-        ensure!(
-            !matches!(value, Value::Real(x) if !x.is_finite()),
-            "non-finite float"
-        );
-        ensure!(
-            self.minimum.as_ref().is_none_or(|min| value >= min),
-            "value below minimum"
-        );
-        ensure!(
-            self.maximum.as_ref().is_none_or(|max| value <= max),
-            "value above maximum"
-        );
-        ensure!(
-            self.allowed.is_empty() || self.allowed.contains(value),
-            "value outside allowed list"
-        );
+        if let Value::String(text) = value {
+            text.to_str()
+                .map_err(|source| crate::Error::Utf8(Box::new(source)))?;
+        }
+        if matches!(value, Value::Real(x) if !x.is_finite()) {
+            return Err(crate::Error::Finite);
+        }
+        if !(self.minimum.as_ref().is_none_or(|min| value >= min)) {
+            return Err(crate::Error::Minimum);
+        }
+        if !(self.maximum.as_ref().is_none_or(|max| value <= max)) {
+            return Err(crate::Error::Maximum);
+        }
+        if !(self.allowed.is_empty() || self.allowed.contains(value)) {
+            return Err(crate::Error::Allowed);
+        }
         Ok(())
     }
 }
@@ -137,57 +170,63 @@ unsafe fn array<'a, T>(ptr: *const T, count: u32) -> Result<&'a [T]> {
     if count == 0 {
         return Ok(&[]);
     }
-    ensure!(
-        !ptr.is_null() && ptr.is_aligned(),
-        "null or misaligned array with {count} elements"
-    );
-    ensure!(
-        count as usize <= isize::MAX as usize / size_of::<T>(),
-        "array too large"
-    );
+    if !(!ptr.is_null() && ptr.is_aligned()) {
+        return Err(crate::Error::Array(format!(
+            "null or misaligned array with {count} elements"
+        )));
+    }
+    if count as usize > isize::MAX as usize / size_of::<T>() {
+        return Err(crate::Error::ArraySize);
+    }
     Ok(unsafe { slice::from_raw_parts(ptr, count as usize) })
 }
 
 unsafe fn text(ptr: *const c_char) -> Result<String> {
-    ensure!(!ptr.is_null(), "null string");
+    if ptr.is_null() {
+        return Err(crate::Error::NullString);
+    }
     Ok(unsafe { CStr::from_ptr(ptr) }.to_str()?.to_owned())
 }
 
 unsafe fn name(ptr: *const c_char) -> Result<String> {
     let name = unsafe { text(ptr)? };
-    ensure!(!name.trim().is_empty(), "empty name");
+    if name.trim().is_empty() {
+        return Err(crate::Error::EmptyName);
+    }
     Ok(name)
 }
 
 unsafe fn copy_property(entry: &SporeProperty, params: bool) -> Result<Property> {
     let tag = entry.type_;
-    ensure!(
-        matches!(tag, SPORE_BOOL | SPORE_I64 | SPORE_F64 | SPORE_STRING),
-        "unknown type {tag}"
-    );
+    if !(matches!(tag, SPORE_BOOL | SPORE_I64 | SPORE_F64 | SPORE_STRING)) {
+        return Err(crate::Error::PropertyType(format!("unknown type {tag}")));
+    }
     let flags = entry.flags;
     if params {
-        ensure!(
-            matches!(flags, 0 | SPORE_REQUIRED),
-            "invalid parameter flags {flags}"
-        );
+        if !(matches!(flags, 0 | SPORE_REQUIRED)) {
+            return Err(crate::Error::Flags(format!(
+                "invalid parameter flags {flags}"
+            )));
+        }
     } else {
-        ensure!(
-            matches!(flags, SPORE_READ_ONLY | SPORE_WRITE_ONLY | SPORE_READ_WRITE),
-            "invalid variable access {flags}"
-        );
+        if !(matches!(flags, SPORE_READ_ONLY | SPORE_WRITE_ONLY | SPORE_READ_WRITE)) {
+            return Err(crate::Error::VariableAccess(format!(
+                "invalid variable access {flags}"
+            )));
+        }
     }
-    ensure!(
-        entry.default_value.is_null() || (params && flags != SPORE_REQUIRED),
-        "default requires an optional parameter"
-    );
-    ensure!(
-        matches!(tag, SPORE_I64 | SPORE_F64)
-            || (entry.minimum.is_null() && entry.maximum.is_null()),
-        "bounds require numeric type"
-    );
+    if !(entry.default_value.is_null() || (params && flags != SPORE_REQUIRED)) {
+        return Err(crate::Error::Optional);
+    }
+    if !(matches!(tag, SPORE_I64 | SPORE_F64)
+        || (entry.minimum.is_null() && entry.maximum.is_null()))
+    {
+        return Err(crate::Error::Numeric);
+    };
     let optional_value = |ptr: *const SporeValue| -> Result<Option<Value>> {
-        ensure!(ptr.is_aligned(), "misaligned value");
+        if !ptr.is_aligned() {
+            return Err(crate::Error::Alignment);
+        }
         unsafe {
             ptr.as_ref()
                 .map(|value| Value::copy(value, tag))
@@ -207,18 +246,26 @@ unsafe fn copy_property(entry: &SporeProperty, params: bool) -> Result<Property>
         allowed: Vec::new(),
     };
     if let (Some(min), Some(max)) = (&property.minimum, &property.maximum) {
-        ensure!(min <= max, "minimum exceeds maximum");
+        if min > max {
+            return Err(crate::Error::Bounds);
+        }
     }
     let mut allowed = Vec::new();
     for raw in unsafe { array(entry.allowed, entry.allowed_count)? } {
         let value = unsafe { Value::copy(raw, tag)? };
-        property.check(&value).context("invalid allowed value")?;
-        ensure!(!allowed.contains(&value), "duplicate allowed value");
+        property
+            .check(&value)
+            .map_err(|source| crate::Error::AllowedValue(Box::new(source)))?;
+        if allowed.contains(&value) {
+            return Err(crate::Error::DuplicateValue);
+        }
         allowed.push(value);
     }
     property.allowed = allowed;
     if let Some(value) = &property.default_value {
-        property.check(value).context("default")?;
+        property
+            .check(value)
+            .map_err(|source| crate::Error::DefaultValue(Box::new(source)))?;
     }
     Ok(property)
 }
@@ -230,9 +277,14 @@ unsafe fn properties(
     let mut result = BTreeMap::new();
     for entry in entries {
         let name = unsafe { name(entry.name)? };
-        ensure!(!result.contains_key(&name), "duplicate property '{name}'");
-        let property = unsafe { copy_property(entry, params) }
-            .with_context(|| format!("property '{name}'"))?;
+        if result.contains_key(&name) {
+            return Err(crate::Error::DuplicateProperty(format!(
+                "duplicate property '{name}'"
+            )));
+        }
+        let property = unsafe { copy_property(entry, params) }.map_err(|source| {
+            crate::Error::Property(format!("property '{name}'"), Box::new(source))
+        })?;
         result.insert(name, property);
     }
     Ok(result)
@@ -242,34 +294,44 @@ unsafe fn ports(entries: &[SporePort]) -> Result<BTreeMap<String, Port>> {
     let mut ports = BTreeMap::new();
     for entry in entries {
         let name = unsafe { name(entry.name)? };
-        ensure!(!ports.contains_key(&name), "duplicate port '{name}'");
-        ensure!(
-            entry.required <= 1 && matches!(entry.kind, SPORE_IQ | SPORE_PCM | SPORE_EVENT),
-            "port '{name}': invalid kind or required flag"
-        );
+        if ports.contains_key(&name) {
+            return Err(crate::Error::DuplicatePort(format!(
+                "duplicate port '{name}'"
+            )));
+        }
+        if !(entry.required <= 1 && matches!(entry.kind, SPORE_IQ | SPORE_PCM | SPORE_EVENT)) {
+            return Err(crate::Error::PortKind(format!(
+                "port '{name}': invalid kind or required flag"
+            )));
+        }
         let modes = unsafe { array(entry.modes, entry.mode_count)? };
-        ensure!(
-            modes.is_empty() == (entry.kind == SPORE_EVENT),
-            "port '{name}': invalid mode count"
-        );
+        if modes.is_empty() != (entry.kind == SPORE_EVENT) {
+            return Err(crate::Error::PortCount(format!(
+                "port '{name}': invalid mode count"
+            )));
+        }
         for mode in modes {
             // Preserve future format codes for negotiation.
             let kind_ok = mode.format != 0 && mode.kind().is_none_or(|kind| kind == entry.kind);
-            ensure!(
-                kind_ok
-                    && mode.layout != 0
-                    && mode.sample_rate_hz.is_finite()
-                    && mode.sample_rate_hz >= 0.0,
-                "port '{name}': invalid format, layout or rate"
-            );
-            ensure!(
-                matches!(mode.scale, SPORE_SCALE_ANY | SPORE_SCALE_KNOWN)
-                    || (mode.scale == SPORE_SCALE_EXACT
-                        && mode.zero_code.is_finite()
-                        && mode.full_scale.is_finite()
-                        && mode.full_scale > 0.0),
-                "port '{name}': invalid amplitude scale"
-            );
+            if !(kind_ok
+                && mode.layout != 0
+                && mode.sample_rate_hz.is_finite()
+                && mode.sample_rate_hz >= 0.0)
+            {
+                return Err(crate::Error::PortFormat(format!(
+                    "port '{name}': invalid format, layout or rate"
+                )));
+            };
+            if !(matches!(mode.scale, SPORE_SCALE_ANY | SPORE_SCALE_KNOWN)
+                || (mode.scale == SPORE_SCALE_EXACT
+                    && mode.zero_code.is_finite()
+                    && mode.full_scale.is_finite()
+                    && mode.full_scale > 0.0))
+            {
+                return Err(crate::Error::Amplitude(format!(
+                    "port '{name}': invalid amplitude scale"
+                )));
+            };
         }
         ports.insert(
             name,
@@ -285,23 +347,22 @@ unsafe fn ports(entries: &[SporePort]) -> Result<BTreeMap<String, Port>> {
 
 impl Descriptor {
     pub(super) unsafe fn copy(ptr: *const SporeDescriptor) -> Result<Self> {
-        ensure!(
-            !ptr.is_null() && ptr.cast::<u32>().is_aligned(),
-            "invalid descriptor pointer"
-        );
+        if !(!ptr.is_null() && ptr.cast::<u32>().is_aligned()) {
+            return Err(crate::Error::Descriptor);
+        }
         let size = unsafe { ptr.cast::<u32>().read() } as usize;
-        ensure!(
-            size >= size_of::<SporeDescriptor>() && ptr.is_aligned(),
-            "invalid descriptor size or alignment ({size} bytes)"
-        );
+        if !(size >= size_of::<SporeDescriptor>() && ptr.is_aligned()) {
+            return Err(crate::Error::DescriptorSize(format!(
+                "invalid descriptor size or alignment ({size} bytes)"
+            )));
+        }
         unsafe {
             let d = &*ptr;
             let inputs = ports(array(d.inputs, d.input_count)?)?;
             let outputs = ports(array(d.outputs, d.output_count)?)?;
-            ensure!(
-                !inputs.keys().any(|name| outputs.contains_key(name)),
-                "port name shared by input and output"
-            );
+            if inputs.keys().any(|name| outputs.contains_key(name)) {
+                return Err(crate::Error::SharedName);
+            }
             Ok(Self {
                 inputs,
                 outputs,

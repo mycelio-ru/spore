@@ -12,10 +12,10 @@ mod loader;
 #[cfg(test)]
 mod tests;
 
+use crate::Result;
 #[cfg(test)]
 use crate::instance::InstanceGroup;
 use crate::{bindings, scheduler::ExitReason};
-use anyhow::{Context as _, Result, anyhow};
 use boa_engine::{JsResult, Module};
 use jobs::Jobs;
 use std::path::Path;
@@ -73,7 +73,7 @@ impl Executor {
         let root = root.join(".");
         let root = loader::blocking(move || root.canonicalize())
             .await
-            .context("resolve module directory")?;
+            .map_err(|source| crate::Error::ModuleDirectory(Box::new(source)))?;
         let mut env = JsContextBuilder {
             registry: &resources.contexts,
             limits: js.limits,
@@ -124,7 +124,7 @@ impl Executor {
                     let result = exports.call(&handler, &args).await?;
                     let mut ctx = ctx.borrow_mut();
                     bindings::tree(&result, &mut ctx).map_err(|_| {
-                        crate::error::SporeError::new(
+                        crate::errors::SporeError::new(
                             "ToolError",
                             "TOOL_INVALID_RESULT",
                             "tool",
@@ -284,14 +284,14 @@ impl JsContext {
         // A synchronous call can return after the deadline without yielding to the timer.
         let local_timeout = deadline.is_some_and(|at| at <= tokio::time::Instant::now());
         let limit = match outcome {
-            Err(Stop::Deadline) | Ok(_) if local_timeout => Some(crate::error::SporeError::new(
+            Err(Stop::Deadline) | Ok(_) if local_timeout => Some(crate::errors::SporeError::new(
                 "TimeoutError",
                 "JS_EXECUTION_TIMEOUT",
                 "js",
                 "JS execution deadline exceeded",
             )),
             Ok(_) => self.jobs.exceeded().map(|code| {
-                crate::error::SporeError::new("SporeError", code, "js", "JS job limit exceeded")
+                crate::errors::SporeError::new("SporeError", code, "js", "JS job limit exceeded")
             }),
             _ => None,
         };
@@ -318,15 +318,15 @@ impl JsContext {
             None => Ok(()),
         };
         let result = if let Some(limit) = limit {
-            Err(anyhow!(limit))
+            Err(crate::Error::from(limit))
         } else {
             outcome.transpose().map_err(|error| {
                 if bindings::http::is_input_error(&error) {
-                    anyhow!(crate::http::BadInput)
+                    crate::Error::BadInput
                 } else if let Some(original) = bindings::errors::original(&error) {
-                    anyhow!(original)
+                    crate::Error::from(original)
                 } else {
-                    anyhow!(error.into_erased(&mut self.ctx))
+                    crate::Error::Js(error.into_erased(&mut self.ctx))
                 }
             })
         };

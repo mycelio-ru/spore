@@ -1,0 +1,14 @@
+[
+  {
+    "label": "Spore: Debug serve (active TOML)",
+    "adapter": "CodeLLDB",
+    "request": "launch",
+    "build": {
+      "command": "make debug && ln -sf \"$(rustc --print host-tuple)/debug/spore\" target/zed-spore",
+      "cwd": "$ZED_WORKTREE_ROOT"
+    },
+    "program": "$ZED_WORKTREE_ROOT/target/zed-spore",
+    "args": ["serve", "--config", "$ZED_FILE"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  }
+]

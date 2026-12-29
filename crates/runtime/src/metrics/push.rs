@@ -1,11 +1,11 @@
 use super::{PushConfig, wire::Format};
-use anyhow::{Context, Result, ensure};
+use crate::Result;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use prometheus::{core::Desc, proto::MetricFamily};
-use spore_http::{
+use http::{
     Client,
     http::{Method, StatusCode, header},
 };
+use prometheus::{core::Desc, proto::MetricFamily};
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 use url::Url;
@@ -20,40 +20,32 @@ pub(crate) struct Gateway {
 
 impl Gateway {
     pub fn open(config: &PushConfig) -> Result<Self> {
-        let invalid = "system.metrics.push.url must be an absolute HTTP(S) base URL without credentials, query or fragment";
-        let url = Url::parse(&config.url).map_err(|_| anyhow::anyhow!(invalid))?;
-        ensure!(
-            matches!(url.scheme(), "http" | "https")
-                && url.has_host()
-                && config
-                    .url
-                    .split_once("://")
-                    .is_some_and(|(_, authority)| !authority.starts_with('/'))
-                && !config.url.contains('\\')
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none(),
-            "{invalid}"
-        );
-        let auth = match (&config.username, &config.password_env) {
-            (None, None) => None,
-            (Some(user), Some(name)) => {
-                ensure!(
-                    !user.is_empty() && !user.contains(':'),
-                    "invalid system.metrics.push.username"
-                );
-                ensure!(
-                    !name.is_empty() && !name.contains(['=', '\0']),
-                    "invalid system.metrics.push.password_env"
-                );
-                let password = std::env::var(name)
-                    .context("could not read system.metrics.push.password_env")?;
-                Some((user.clone(), password))
-            }
-            _ => anyhow::bail!("system.metrics.push requires username and password_env together"),
+        let url = Url::parse(&config.url).map_err(|_| crate::Error::GatewayUrl)?;
+        if !(matches!(url.scheme(), "http" | "https")
+            && url.has_host()
+            && config
+                .url
+                .split_once("://")
+                .is_some_and(|(_, authority)| !authority.starts_with('/'))
+            && !config.url.contains('\\')
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none())
+        {
+            return Err(crate::Error::GatewayUrl);
         };
-        let client = spore_http::client(Duration::from_secs(10))?;
+        let auth = match (&config.username, &config.password) {
+            (None, None) => None,
+            (Some(user), Some(password)) => {
+                if !(!user.is_empty() && !user.contains(':')) {
+                    return Err(crate::Error::GatewayUsername);
+                }
+                Some((user.clone(), password.clone()))
+            }
+            _ => return Err(crate::Error::GatewayAuth),
+        };
+        let client = http::client(Duration::from_secs(10))?;
         Ok(Self { url, client, auth })
     }
 
@@ -63,15 +55,15 @@ impl Gateway {
         mut grouping: BTreeMap<String, String>,
         id: Option<&str>,
     ) -> Result<Destination> {
-        ensure!(!job.is_empty(), "job must be nonempty");
-        ensure!(
-            !grouping.contains_key("job") && !grouping.contains_key(REGISTRY_LABEL),
-            "job and spore_registry are reserved grouping labels"
-        );
-        ensure!(
-            !grouping.keys().any(|k| k.starts_with("__")),
-            "reserved grouping label"
-        );
+        if job.is_empty() {
+            return Err(crate::Error::GatewayJob);
+        }
+        if !(!grouping.contains_key("job") && !grouping.contains_key(REGISTRY_LABEL)) {
+            return Err(crate::Error::GatewayReserved);
+        }
+        if grouping.keys().any(|k| k.starts_with("__")) {
+            return Err(crate::Error::GatewayGrouping);
+        }
         Desc::new(
             "grouping".into(),
             "Grouping".into(),
@@ -85,7 +77,7 @@ impl Gateway {
         {
             let mut path = url
                 .path_segments_mut()
-                .map_err(|_| anyhow::anyhow!("invalid gateway URL"))?;
+                .map_err(|_| crate::Error::GatewayDestination)?;
             path.pop_if_empty().push("metrics");
             for (name, value) in std::iter::once(("job", job))
                 .chain(grouping.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -120,12 +112,14 @@ impl Gateway {
             for sample in family.get_metric() {
                 for label in sample.get_label() {
                     let name = label.name();
-                    ensure!(
-                        !matches!(name, "job" | REGISTRY_LABEL)
-                            && !dest.grouping.contains_key(name),
-                        "metric '{}' contains reserved or grouping label '{name}'",
-                        family.name()
-                    );
+                    if !(!matches!(name, "job" | REGISTRY_LABEL)
+                        && !dest.grouping.contains_key(name))
+                    {
+                        return Err(crate::Error::GatewayMetric(format!(
+                            "metric '{}' contains reserved or grouping label '{name}'",
+                            family.name()
+                        )));
+                    };
                 }
             }
         }
@@ -138,12 +132,16 @@ impl Gateway {
         if let Some((username, password)) = &self.auth {
             request = request.basic_auth(username, Some(password));
         }
-        let response = request.send().await.map_err(|error| error.without_url())?;
-        ensure!(
-            matches!(response.status(), StatusCode::OK | StatusCode::ACCEPTED),
-            "Pushgateway returned HTTP {}",
-            response.status()
-        );
+        let response = request
+            .send()
+            .await
+            .map_err(|error| http::Error::from(error.without_url()))?;
+        if !(matches!(response.status(), StatusCode::OK | StatusCode::ACCEPTED)) {
+            return Err(crate::Error::GatewayStatus(format!(
+                "Pushgateway returned HTTP {}",
+                response.status()
+            )));
+        }
         Ok(())
     }
 }

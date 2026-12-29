@@ -95,7 +95,7 @@ pub(super) struct Canvas(#[unsafe_ignore_trace] Option<canvas::Canvas>);
 
 fn with_canvas<T>(
     this: &JsValue,
-    f: impl FnOnce(&mut canvas::Canvas) -> anyhow::Result<T>,
+    f: impl FnOnce(&mut canvas::Canvas) -> canvas::Result<T>,
 ) -> JsResult<T> {
     let object = this.as_object().ok_or_else(invalid_canvas)?;
     let mut canvas = object.downcast_mut::<Canvas>().ok_or_else(invalid_canvas)?;
@@ -109,7 +109,7 @@ fn with_canvas<T>(
 fn draw<T: Send + 'static>(
     this: &JsValue,
     ctx: &Context,
-    f: impl FnOnce(&mut canvas::Canvas) -> anyhow::Result<T> + Send + 'static,
+    f: impl FnOnce(&mut canvas::Canvas) -> canvas::Result<T> + Send + 'static,
 ) -> JsResult<T> {
     if !fiber::active() {
         return with_canvas(this, f);

@@ -1,24 +1,22 @@
+use crate::Result;
 use crate::processor::Stream;
-use anyhow::{Context, Result, bail, ensure};
 use audio::{AudioInput, AudioOutput, PcmFormat, PcmMode};
 use signal_processor_abi::*;
 use tokio::sync::{oneshot, watch};
 
 fn pcm_mode(mode: SporeMode) -> Result<PcmMode> {
-    ensure!(
-        mode.layout == SPORE_LAYOUT_INTERLEAVED,
-        "unsupported PCM layout"
-    );
+    if mode.layout != SPORE_LAYOUT_INTERLEAVED {
+        return Err(crate::Error::PcmLayout);
+    }
     let format = match mode.format {
         SPORE_FMT_F32 => PcmFormat::F32,
         SPORE_FMT_S16 => PcmFormat::S16,
-        _ => bail!("unsupported PCM format"),
+        _ => return Err(crate::Error::PcmFormat),
     };
     let sample_rate_hz = mode.sample_rate_hz as u32;
-    ensure!(
-        mode.sample_rate_hz == f64::from(sample_rate_hz),
-        "invalid PCM sample rate"
-    );
+    if mode.sample_rate_hz != f64::from(sample_rate_hz) {
+        return Err(crate::Error::SampleRate);
+    }
     Ok(PcmMode {
         format,
         channels: mode.channels,
@@ -33,16 +31,21 @@ pub(super) fn play(
     ready: oneshot::Sender<()>,
 ) -> Result<()> {
     let mode = stream.pool.mode();
-    let mut pcm = AudioOutput::open(device, pcm_mode(mode)?).with_context(|| {
-        format!(
-            "open ALSA device '{device}' for {}",
-            super::super::plan::describe(&mode)
+    let mut pcm = AudioOutput::open(device, pcm_mode(mode)?).map_err(|source| {
+        crate::Error::AudioDevice(
+            {
+                format!(
+                    "open ALSA device '{device}' for {}",
+                    super::super::plan::describe(&mode)
+                )
+            },
+            Box::new(source.into()),
         )
     })?;
     if ready.send(()).is_err() {
         return Ok(());
     }
-    let width = mode.frame_bytes().context("missing PCM frame size")?;
+    let width = mode.frame_bytes().ok_or(crate::Error::FrameSize)?;
     loop {
         let msg = futures_lite::future::block_on(async {
             tokio::select! {
@@ -55,15 +58,22 @@ pub(super) fn play(
             Ok(block) => {
                 let mut bytes = block.bytes();
                 while !bytes.is_empty() && !*stop.borrow() {
-                    let written = pcm
-                        .write(bytes)
-                        .with_context(|| format!("play ALSA output '{device}'"))?;
+                    let written = pcm.write(bytes).map_err(|source| {
+                        crate::Error::AudioDevice(
+                            format!("play ALSA output '{device}'"),
+                            Box::new(source.into()),
+                        )
+                    })?;
                     bytes = &bytes[written * width..];
                 }
             }
             Err(SPORE_EOF) => break,
             Err(SPORE_CANCELLED) => return Ok(()),
-            Err(status) => bail!("PCM stream failed with status {status}"),
+            Err(status) => {
+                return Err(crate::Error::AlsaStatus(format!(
+                    "PCM stream failed with status {status}"
+                )));
+            }
         }
     }
     while !*stop.borrow() && !pcm.drain()? {
@@ -103,7 +113,7 @@ impl Input {
                 if !candidate.accepts(&mode) {
                     continue;
                 }
-                match pcm_mode(mode).and_then(|mode| AudioInput::open(&device, mode)) {
+                match pcm_mode(mode).and_then(|mode| Ok(AudioInput::open(&device, mode)?)) {
                     Ok(pcm) => {
                         let frames = pcm.period_frames().min(super::super::BLOCK_FRAMES);
                         return Ok(Self {
@@ -117,8 +127,9 @@ impl Input {
                 }
             }
         }
-        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("incompatible PCM scale")))
-            .with_context(|| format!("open ALSA input '{device}'"))
+        Err(last_error.unwrap_or_else(|| crate::Error::PcmScale)).map_err(|source| {
+            crate::Error::AudioDevice(format!("open ALSA input '{device}'"), Box::new(source))
+        })
     }
 
     pub fn run(
@@ -127,9 +138,12 @@ impl Input {
         stop: watch::Receiver<bool>,
         ready: oneshot::Sender<()>,
     ) -> Result<()> {
-        self.pcm
-            .start()
-            .with_context(|| format!("start ALSA input '{}'", self.device))?;
+        self.pcm.start().map_err(|source| {
+            crate::Error::AudioDevice(
+                format!("start ALSA input '{}'", self.device),
+                Box::new(source.into()),
+            )
+        })?;
         if ready.send(()).is_err() {
             return Ok(());
         }
@@ -142,7 +156,12 @@ impl Input {
             }
             Ok(())
         })
-        .with_context(|| format!("capture ALSA input '{}'", self.device))?;
+        .map_err(|source| {
+            crate::Error::AudioDevice(
+                format!("capture ALSA input '{}'", self.device),
+                Box::new(source),
+            )
+        })?;
         Ok(())
     }
 }

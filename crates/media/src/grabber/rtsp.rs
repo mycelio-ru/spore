@@ -1,6 +1,6 @@
 use super::{decoder, read_frame};
+use crate::Result;
 use crate::{Interrupt, process::Process};
-use anyhow::{Context, Result, bail};
 use image::Image;
 use std::{
     ffi::OsStr,
@@ -38,7 +38,7 @@ impl Stream {
         loop {
             self.interrupt.check()?;
             if Instant::now() >= deadline {
-                bail!("RTSP reconnect budget exhausted (25s): {last_cause}");
+                return Err(crate::Error::Reconnect(last_cause));
             }
             if self.connection.is_none() {
                 self.connection = Some(Connection::open(&self.source, &self.interrupt)?);
@@ -88,7 +88,7 @@ impl Connection {
             .as_inner_mut()
             .stderr(Stdio::piped())
             .spawn()
-            .context("start RTSP decoder")?;
+            .map_err(crate::Error::StartRtsp)?;
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
         let child = interrupt.attach(child)?;
@@ -125,27 +125,22 @@ impl Connection {
     fn finish(self, interrupt: &Interrupt) -> Result<Option<&'static str>> {
         drop(self.frames);
         self.child.stop();
-        let read = self
-            .reader
-            .join()
-            .map_err(|_| anyhow::anyhow!("RTSP frame reader stopped"))?;
+        let read = self.reader.join().map_err(|_| crate::Error::FrameReader)?;
         let failure = self
             .diagnostics
             .join()
-            .map_err(|_| anyhow::anyhow!("RTSP diagnostic reader stopped"))?;
+            .map_err(|_| crate::Error::DiagnosticReader)?;
         interrupt.check()?;
         let cause = match failure {
-            Failure::Authorization => bail!("RTSP authentication or authorization failed"),
-            Failure::Format => bail!("unsupported or invalid RTSP video format"),
+            Failure::Authorization => return Err(crate::Error::Authorization),
+            Failure::Format => return Err(crate::Error::VideoFormat),
             Failure::Transport(cause) => cause,
         };
         if let Err(error) = read {
             // A disconnect can split the last PPM frame.
-            if !error
-                .downcast_ref::<io::Error>()
-                .is_some_and(|e| e.kind() == io::ErrorKind::UnexpectedEof)
+            if !matches!(&error, crate::Error::Io(e) | crate::Error::IncompleteFrame(e) if e.kind() == io::ErrorKind::UnexpectedEof)
             {
-                return Err(error.context("read RTSP frame"));
+                return Err(crate::Error::ReadFrame(Box::new(error)));
             }
         }
         Ok(cause)

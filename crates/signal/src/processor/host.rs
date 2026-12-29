@@ -2,8 +2,8 @@ use super::{
     Descriptor,
     stream::{Input, Stream},
 };
+use crate::Result;
 use crate::stream::{StreamBlock, WriteBlock};
-use anyhow::{Result, bail, ensure};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use signal_processor_abi::*;
 use std::{
@@ -81,7 +81,7 @@ impl Leases {
 }
 
 pub(crate) struct Host {
-    pub(crate) done: watch::Sender<Option<Result<(), String>>>,
+    pub(crate) done: watch::Sender<Option<Result<(), std::sync::Arc<crate::Error>>>>,
     ports: Vec<Port>,
     leases: Mutex<Leases>,
     stop: watch::Sender<bool>,
@@ -351,7 +351,8 @@ unsafe extern "C" fn fail(ctx: *mut c_void, diagnostic: *const c_char) {
             .into_owned()
     };
     let detail = host.failure.lock().unwrap().get_or_insert(detail).clone();
-    host.done.send_replace(Some(Err(detail)));
+    host.done
+        .send_replace(Some(Err(Arc::new(crate::Error::Diagnostic(detail)))));
     host.cancel(SPORE_INTERNAL_ERROR);
 }
 
@@ -376,19 +377,29 @@ impl Running {
         ] {
             for (name, spec) in specs {
                 let Some(binding) = given.remove(name) else {
-                    ensure!(!spec.required, "missing required port '{name}'");
+                    if spec.required {
+                        return Err(crate::Error::RequiredPort(format!(
+                            "missing required port '{name}'"
+                        )));
+                    }
                     continue;
                 };
                 let port = match (dir, binding) {
                     (SPORE_INPUT, PortBinding::Input(stream)) => Port::Input(Input::new(stream)),
                     (SPORE_OUTPUT, PortBinding::Output(stream)) => Port::Output(stream),
-                    _ => bail!("wrong direction for port '{name}'"),
+                    _ => {
+                        return Err(crate::Error::Direction(format!(
+                            "wrong direction for port '{name}'"
+                        )));
+                    }
                 };
                 let mode = port.stream().pool.mode();
-                ensure!(
-                    mode.kind() == Some(spec.kind) && spec.modes.iter().any(|m| m.accepts(&mode)),
-                    "incompatible sample mode for port '{name}'"
-                );
+                if !(mode.kind() == Some(spec.kind) && spec.modes.iter().any(|m| m.accepts(&mode)))
+                {
+                    return Err(crate::Error::PortMode(format!(
+                        "incompatible sample mode for port '{name}'"
+                    )));
+                };
                 let s = CString::new(name.as_str())?;
                 bindings.push(SporeBinding {
                     name: s.as_ptr(),
@@ -400,7 +411,12 @@ impl Running {
                 ports.push(port);
             }
         }
-        ensure!(given.is_empty(), "unknown ports {:?}", given.keys());
+        if !given.is_empty() {
+            return Err(crate::Error::UnknownPorts(format!(
+                "unknown ports {:?}",
+                given.keys()
+            )));
+        }
         let host = Arc::new(Host {
             ports,
             leases: Mutex::default(),

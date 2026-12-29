@@ -1,4 +1,4 @@
-use anyhow::Result;
+use crate::Result;
 use prometheus::{HistogramVec, IntCounter, IntCounterVec};
 use std::time::Instant;
 

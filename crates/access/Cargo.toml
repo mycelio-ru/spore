@@ -1,0 +1,16 @@
+[package]
+name = "access"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+test-utils = []
+
+[dependencies]
+thiserror.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true

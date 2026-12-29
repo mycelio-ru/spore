@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use crate::errors::{Error, Result};
 use axum::{
     Router,
     extract::State,
@@ -6,9 +6,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use http::{Limits, Server};
 use runtime::metrics::MetricCatalog;
 use runtime::metrics::wire::Format;
-use spore_http::{Limits, Server};
 use std::sync::Arc;
 use tokio::{sync::oneshot, task::JoinHandle};
 use tracing::info;
@@ -37,7 +37,7 @@ impl Exporter {
         let task = tokio::task::spawn_blocking(move || {
             http_runtime.block_on(async move {
                 let app = Router::new().fallback_service(get(scrape).with_state(metrics.clone()));
-                let server = match Server::bind(address, app, limits).await {
+                let mut server = match Server::bind(address, app, limits).await {
                     Ok(server) => server,
                     Err(error) => {
                         let _ = bound.send(Err(error));
@@ -46,14 +46,27 @@ impl Exporter {
                 };
                 info!(address = %server.local_addr(), path = %metrics.http.path, "Serving Prometheus metrics");
                 let _ = bound.send(Ok(()));
-                let _ = stopped.await;
-                tokio::time::timeout(collect_timeout, server.stop()).await.unwrap_or(Ok(()))
+                tokio::select! {
+                    _ = stopped => {}
+                    result = server.wait() => {
+                        result.map_err(|source| Error::MetricsListener(Box::new(source)))?;
+                        return Err(Error::MetricsExit);
+                    }
+                }
+                tokio::time::timeout(collect_timeout, server.stop()).await.unwrap_or(Ok(())).map_err(Into::into)
             })
         });
-        ready
-            .await?
-            .with_context(|| format!("bind system.metrics.listen {address}"))?;
+        ready.await?.map_err(|source| {
+            Error::MetricsBind(
+                format!("bind system.metrics.listen {address}"),
+                Box::new(source),
+            )
+        })?;
         Ok(Some(Self { shutdown, task }))
+    }
+
+    pub async fn wait(&mut self) -> Result<()> {
+        (&mut self.task).await?
     }
 
     pub async fn stop(self) -> Result<()> {
@@ -71,9 +84,6 @@ fn negotiate(headers: &HeaderMap) -> Option<Format> {
         ("text/plain", Format::Text),
         ("application/vnd.google.protobuf", Format::Protobuf),
     ] {
-        if format == Format::Protobuf && !cfg!(feature = "metrics-protobuf") {
-            continue;
-        }
         let mut preference = None;
         for value in headers.get_all(header::ACCEPT) {
             for entry in value.to_str().unwrap_or("").split(',') {
@@ -172,8 +182,8 @@ async fn scrape(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ConfigFile;
     use prometheus::{IntCounter, IntCounterVec, Opts};
-    use runtime::config::ConfigFile;
     use std::{net::SocketAddr, path::Path, time::Duration};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -183,6 +193,7 @@ mod tests {
             .unwrap()
             .resolve(Path::new("."))
             .unwrap()
+            .settings
             .metrics
     }
 
@@ -210,7 +221,7 @@ mod tests {
 enabled=true
 listen="{addr}"
 path="/custom"
-collect_timeout_ms=250
+collect_timeout='250ms'
 [[metrics]]
 id="va"
 const_labels={{board="orin"}}
@@ -245,7 +256,7 @@ export=false
 
         drop(listener);
         let exporter = Exporter::start(metrics).await.unwrap().unwrap();
-        let client = spore_http::client(Duration::from_secs(5)).unwrap();
+        let client = http::client(Duration::from_secs(5)).unwrap();
         let url = format!("http://{addr}");
         for (path, sample) in [
             ("/custom", "probe_total 1"),
@@ -275,28 +286,24 @@ export=false
             .send()
             .await
             .unwrap();
-        if cfg!(feature = "metrics-protobuf") {
-            assert_eq!(response.status(), StatusCode::OK);
-            assert_eq!(
-                response.headers()[header::CONTENT_TYPE],
-                prometheus::PROTOBUF_FORMAT
-            );
-            assert_eq!(response.headers()[header::VARY], "Accept");
-            let bytes = response.bytes().await.unwrap();
-            let mut input = protobuf::CodedInputStream::from_bytes(&bytes);
-            let mut count = None;
-            while !input.eof().unwrap() {
-                let family = input
-                    .read_message::<prometheus::proto::MetricFamily>()
-                    .unwrap();
-                if family.name() == "probe_total" {
-                    count = Some(family.metric[0].get_counter().value());
-                }
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            prometheus::PROTOBUF_FORMAT
+        );
+        assert_eq!(response.headers()[header::VARY], "Accept");
+        let bytes = response.bytes().await.unwrap();
+        let mut input = protobuf::CodedInputStream::from_bytes(&bytes);
+        let mut count = None;
+        while !input.eof().unwrap() {
+            let family = input
+                .read_message::<prometheus::proto::MetricFamily>()
+                .unwrap();
+            if family.name() == "probe_total" {
+                count = Some(family.metric[0].get_counter().value());
             }
-            assert_eq!(count, Some(2.0));
-        } else {
-            assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
         }
+        assert_eq!(count, Some(2.0));
         assert_eq!(
             client
                 .get(&target)
@@ -345,7 +352,7 @@ export=false
 [system.metrics]
 enabled=true
 listen="{addr}"
-collect_timeout_ms=250
+collect_timeout='250ms'
 [[channel]]
 id="hold"
 publish = true
@@ -363,7 +370,7 @@ module="probe"
             .unwrap()
             .resolve(&dir)
             .unwrap();
-        let metrics = config.metrics.clone();
+        let metrics = config.settings.metrics.clone();
         drop(reservation);
         let exporter = Exporter::start(metrics.clone()).await.unwrap().unwrap();
         let (stop, signal) = tokio::sync::watch::channel(false);
@@ -417,7 +424,7 @@ module="probe"
         });
         tokio::time::timeout(
             std::time::Duration::from_secs(8),
-            runtime::Runtime::new(config).run(signal),
+            crate::Builder::new(config).run(signal),
         )
         .await
         .unwrap()
@@ -437,11 +444,7 @@ module="probe"
             ),
             (
                 "application/vnd.google.protobuf; encoding=delimited, text/plain;q=.2",
-                Some(if cfg!(feature = "metrics-protobuf") {
-                    Format::Protobuf
-                } else {
-                    Format::Text
-                }),
+                Some(Format::Protobuf),
             ),
             (
                 "text/plain, application/vnd.google.protobuf;q=0.1",

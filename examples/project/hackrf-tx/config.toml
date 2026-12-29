@@ -18,7 +18,7 @@ full_scale = 128.0
 id = "nfm"
 path = "libnfm.so"
 [signal-processor.params]
-freq_hz = 445_949_200
+freq = "445949200Hz"
 
 [[channel]]
 id = "iq"

@@ -1,0 +1,12 @@
+[
+  {
+    "label": "Spore: Build",
+    "command": "make build",
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Spore: Test",
+    "command": "make test",
+    "cwd": "$ZED_WORKTREE_ROOT"
+  }
+]

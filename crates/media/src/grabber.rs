@@ -23,7 +23,7 @@ pub fn probe(input: &OsStr) -> FfmpegCommand {
     cmd
 }
 
-use anyhow::{Context, Result, bail, ensure};
+use crate::Result;
 use image::Image;
 use std::{
     io::{BufRead, BufReader},
@@ -36,7 +36,7 @@ mod rtsp;
 
 pub struct Grabber {
     input: Input,
-    failure: Option<String>,
+    failure: Option<Arc<crate::Error>>,
 }
 
 enum Input {
@@ -79,13 +79,15 @@ impl Grabber {
     }
 
     fn file(path: &Path, interrupt: &crate::Interrupt) -> Result<Self> {
-        let path = path.canonicalize().context("resolve video input")?;
-        ensure!(path.is_file(), "expected a video file");
+        let path = path.canonicalize().map_err(crate::Error::Resolve)?;
+        if !path.is_file() {
+            return Err(crate::Error::NotFile);
+        }
         let mut child = decoder(path.as_os_str(), false)
             .as_inner_mut()
             .stderr(Stdio::inherit())
             .spawn()
-            .context("start FFmpeg file decoder")?;
+            .map_err(crate::Error::StartDecoder)?;
         let frames = BufReader::new(child.stdout.take().expect("piped FFmpeg output"));
         Ok(Self {
             input: Input::File {
@@ -110,7 +112,7 @@ impl Grabber {
 
     pub fn grab(&mut self) -> Result<Option<Arc<Image>>> {
         if let Some(message) = &self.failure {
-            bail!("{message}");
+            return Err(crate::Error::Previous(message.clone()));
         }
         let result = match &mut self.input {
             Input::Rtsp(stream) => stream.grab().map(Some),
@@ -120,11 +122,10 @@ impl Grabber {
                 }
                 let result = read_frame(frames).and_then(|frame| {
                     if frame.is_none() {
-                        let status = child.wait().context("wait for FFmpeg file decoder")?;
-                        ensure!(
-                            status.success(),
-                            "decode video input: FFmpeg exited with {status}"
-                        );
+                        let status = child.wait().map_err(crate::Error::WaitDecoder)?;
+                        if !status.success() {
+                            return Err(crate::Error::DecoderExit(status));
+                        }
                         *eof = true;
                     }
                     Ok(frame.map(Arc::new))
@@ -135,10 +136,11 @@ impl Grabber {
                 result
             }
         };
-        if let Err(error) = &result {
-            self.failure = Some(format!("{error:#}"));
-        }
-        result
+        result.map_err(|error| {
+            let error = Arc::new(error);
+            self.failure = Some(error.clone());
+            crate::Error::Previous(error)
+        })
     }
 }
 
@@ -149,30 +151,36 @@ fn read_frame(reader: &mut impl BufRead) -> Result<Option<Image>> {
     if reader.read_line(&mut line)? == 0 {
         return Ok(None);
     }
-    ensure!(line == "P6\n", "invalid FFmpeg frame signature");
+    if !(line == "P6\n") {
+        return Err(crate::Error::Signature);
+    }
     line.clear();
     reader.read_line(&mut line)?;
     let (width, height) = line
         .trim_end()
         .split_once(' ')
-        .context("missing FFmpeg frame dimensions")?;
+        .ok_or(crate::Error::Dimensions)?;
     let width: u32 = width.parse()?;
     let height: u32 = height.parse()?;
     line.clear();
     reader.read_line(&mut line)?;
-    ensure!(line == "255\n", "expected 8-bit FFmpeg frame");
+    if !(line == "255\n") {
+        return Err(crate::Error::BitDepth);
+    }
     let len = (width as usize)
         .checked_mul(height as usize)
         .and_then(|n| n.checked_mul(3))
-        .context("RGB24 frame exceeds address space")?;
-    ensure!(len > 0, "empty FFmpeg frame");
+        .ok_or(crate::Error::Overflow)?;
+    if len == 0 {
+        return Err(crate::Error::EmptyFrame);
+    }
     let mut pixels = Vec::new();
     pixels
         .try_reserve_exact(len)
-        .context("allocate RGB24 frame")?;
+        .map_err(crate::Error::Allocation)?;
     pixels.resize(len, 0);
     reader
         .read_exact(&mut pixels)
-        .context("incomplete RGB24 frame")?;
+        .map_err(crate::Error::IncompleteFrame)?;
     Ok(Some(Image::from_rgb8(width, height, pixels)?))
 }

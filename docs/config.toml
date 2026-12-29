@@ -1,0 +1,464 @@
+# Spore — пример конфигурации со всеми видами объявлений. См. config.md.
+# Для запуска замените пути, адреса и токены, настройте БД, плагины и устройства.
+
+# Общие настройки
+[logging]
+level = "info"
+
+[runtime]
+module_dir = "./src"
+instance_threads = 2
+max_temporary_agents = 32
+artifact_volume = "state"
+embedding_model = "vectors"
+
+# Модули и группы инстансов
+[[module]]
+name = "worker"
+entrypoint = "worker.js"
+
+[module.js]
+capabilities = ["console", "instance", "channel", "tool", "websocket"]
+
+[module.js.limits]
+max_call_depth = 128
+max_pending_operations = 64
+max_timers = 16
+max_imports = 20
+max_source_size = "1MB"
+execution_timeout = "30s"
+
+[[instance]]
+id = "workers"
+module = "worker"
+roles = ["reader"]
+tools = ["lookup"]
+
+[[instance.vars]]
+input = "jobs"
+batch_size = 8
+
+[instance.js]
+capabilities = ["console", "instance", "channel", "tool"]
+
+[instance.js.limits]
+max_timers = 8
+
+[[instance.scheduler]]
+min = 1
+max = 2
+
+[instance.scheduler.restart]
+policy = "on_failure"
+delay = "1s"
+max_retries = 3
+
+[[instance.hooks.before_start]]
+module = "worker"
+handler = "checkStart"
+
+# Каналы и пересылка
+[[channel]]
+id = "incoming"
+type = "message"
+capacity = 8
+policy = "block"
+publish = true
+
+[[channel]]
+id = "jobs"
+capacity = 4
+publish = true
+
+[[pipe]]
+src = "incoming"
+dst = ["jobs"]
+
+# Тома и базы данных
+[[volume]]
+id = "state"
+backend = "fs"
+path = "./data"
+read_only = false
+
+[[volume]]
+id = "www"
+path = "./public"
+read_only = true
+
+[runtime.database]
+endpoint = "ws://127.0.0.1:8000"
+namespace = "spore"
+database = "main"
+username = "${SPORE_DB_USER}"
+password = "${SPORE_DB_PASSWORD}"
+
+[[database]]
+id = "catalog"
+mode = "external"
+endpoint = "ws://127.0.0.1:8000"
+namespace = "spore"
+database = "catalog"
+username = "${CATALOG_USER}"
+password = "${CATALOG_PASSWORD}"
+
+# Те же ключи допустимы в [runtime.database.retry].
+[database.retry]
+enabled = true
+max_attempts = 3
+initial_delay = "50ms"
+max_delay = "500ms"
+multiplier = 2
+jitter = true
+
+# Права, роли и субъекты
+[access]
+mode = "strict"
+audit = "denied"
+
+[[role]]
+id = "reader"
+
+[[role.channel]]
+id = "jobs"
+actions = ["recv"]
+
+[[role.tool]]
+id = "lookup"
+actions = ["view", "call"]
+
+[[principal]]
+id = "operator"
+roles = ["reader"]
+attributes = { team = "ops" }
+
+[[principal.access.agent]]
+id = "assistant"
+actions = ["view", "run"]
+
+# HTTP, WebSocket и статические файлы
+[[http-client]]
+id = "provider"
+base_url = "https://provider.example/v1/"
+headers = { Accept = "application/json" }
+timeout = "10s"
+max_response_size = "1MiB"
+
+[[http-server]]
+id = "api"
+listen = "127.0.0.1:8080"
+module = "worker"
+timeout = "10s"
+max_request_size = "1MiB"
+max_in_flight = 16
+
+[[http-server.endpoint]]
+method = "GET"
+path = "/jobs/{id}"
+handler = "getJob"
+timeout = "3s"
+max_request_size = "64KiB"
+clients = [{ principal = "operator", token = "replace-me" }]
+
+[[http-server.websocket]]
+path = "/events"
+handler = "events"
+max_sessions = 16
+max_message_size = "1MiB"
+clients = [{ principal = "operator", token = "replace-me" }]
+
+[[http-server.static]]
+path = "/ui"
+volume = "www"
+index = "index.html"
+fallback = "index.html"
+
+[[http-server.openapi]]
+enabled = true
+path = "/docs"
+format = ["yaml", "json"]
+
+# Модели
+[[model]]
+id = "vision"
+engine = "onnxruntime"
+path = "./models/vision.onnx"
+provider = "cpu"
+# Для provider = "cuda" можно указать device_id = 0.
+
+[[model]]
+id = "chat"
+engine = "openai-chat"
+http_client = "provider"
+model = "chat-model"
+# api_key = "replace-me"
+stream = true
+enable_thinking = false
+max_context_tokens = 8192
+token_counting = "auto"
+
+[model.capabilities]
+vision = false
+audio = false
+video = false
+tools = true
+parallel_tool_calls = false
+structured_output = true
+
+[model.limits]
+max_concurrent_requests = 16
+max_queue_size = 128
+
+[model.retry]
+max_attempts = 1
+backoff = "500ms"
+max_backoff = "10s"
+
+[[model]]
+id = "vectors"
+engine = "openai-embeddings"
+base_url = "https://provider.example/v1/"
+model = "embedding-model"
+
+# Инструменты и MCP
+[[tool]]
+id = "lookup"
+module = "worker"
+handler = "lookup"
+description = "Найти запись по ключу"
+input_schema = "schemas/lookup.json"
+capabilities = ["console"]
+context = ["call_id", "remaining_ms"]
+approval = "default"
+timeout = "30s"
+max_concurrent = 4
+
+[tool.annotations]
+read_only = true
+destructive = false
+open_world = false
+sensitive = false
+expensive = false
+
+[[tool]]
+id = "remote_lookup"
+mcp = { tool = "lookup", url = "https://tools.example/mcp" }
+# Вариант через stdio вместо строки выше
+# mcp = { tool = "lookup", command = "catalog-mcp", args = ["--stdio"] }
+
+[[mcp]]
+id = "published"
+http_server = "api"
+path = "/mcp"
+tools = ["lookup"]
+clients = [{ principal = "operator", token = "replace-me" }]
+
+# Долговременная память
+[[memory]]
+id = "notes"
+
+[memory.limits]
+max_entries = 100000
+max_entry_size = "64KiB"
+max_storage_size = "1GiB"
+
+[memory.extraction]
+enabled = true
+model = "chat"
+triggers = ["task_completed"]
+conflict = "append"
+instruction = "Сохраняй только явно подтверждённые предпочтения."
+
+[memory.extraction.limits]
+max_tokens = 4096
+timeout = "30s"
+max_concurrent_tasks = 1
+
+# Агенты, задачи и A2A
+[[agent]]
+id = "assistant"
+name = "Помощник"
+description = "Отвечает на вопросы по каталогу"
+model = "chat"
+instruction = "Используй каталог для проверки данных."
+tools = ["lookup"]
+roles = ["reader"]
+agents = [{ id = "expert" }]
+
+[[agent.access.model]]
+id = "chat"
+actions = ["run"]
+
+[[agent.access.memory]]
+id = "notes"
+actions = ["read", "write"]
+
+[[agent.memory]]
+id = "notes"
+scope = "agent"
+access = "read-write"
+recall = "auto"
+max_entries = 5
+max_tokens = 512
+
+[agent.context]
+concurrency = "sequential"
+max_tokens = 8192
+reserve_tokens = 1639
+strategy = "truncate"
+compact_threshold = 0.8
+compact_target = 0.5
+
+[agent.limits]
+max_concurrent_tasks = 8
+max_queue_size = 100
+queue_overflow = "reject"
+max_steps = 32
+max_tool_calls = 100
+max_input_tokens = 49152
+max_output_tokens = 16384
+max_tokens = 65536
+timeout = "5m"
+input_timeout = "1h"
+max_events = 10000
+max_tool_result_size = "1MiB"
+max_artifact_size = "10MiB"
+max_storage_size = "256MiB"
+
+[agent.permissions]
+read_only = false
+allow_destructive = true
+allow_open_world = true
+
+[agent.approval]
+destructive = true
+open_world = true
+sensitive = false
+expensive = false
+timeout = "1h"
+on_timeout = "reject"
+
+[agent.input]
+handler = "expert"
+
+[agent.recovery]
+volume = "state"
+
+[agent.tasks]
+max_count = 500
+ttl = "30d"
+
+[agent.artifacts]
+persist = true
+volume = "state"
+max_versions = 3
+max_count = 100
+ttl = "7d"
+
+[[agent.expose]]
+http_server = "api"
+path = "/assistant"
+card_path = "/.well-known/agent-card.json"
+public_url = "http://127.0.0.1:8080/assistant"
+clients = [{ principal = "operator", token = "replace-me" }]
+accept_client_contexts = false
+artifact_input_modes = ["image/png"]
+artifact_output_modes = ["application/json"]
+artifact_inline_size = "64KiB"
+
+[[agent.expose.skills]]
+id = "catalog"
+name = "Поиск"
+description = "Поиск по каталогу"
+tags = ["catalog"]
+examples = ["Найди запись по ключу"]
+
+[[agent]]
+id = "expert"
+
+[agent.a2a]
+card_url = "https://expert.example/.well-known/agent-card.json"
+
+# Аудио, устройства, процессоры и сигнальные графы
+[[audio-input]]
+id = "mic"
+device = "default"
+format = "S16"
+sample_rate = "48kHz"
+channels = 1
+
+[[audio-output]]
+id = "speaker"
+device = "default"
+
+[[signal-device]]
+id = "radio"
+backend = "soapy"
+[signal-device.options]
+driver = "rtlsdr"
+
+[[signal-device]]
+id = "recording"
+backend = "sigmf"
+[signal-device.options]
+path = "./data/capture.sigmf-meta"
+block_frames = 4096
+# zero_code и full_scale задаются вместе по калибровке записи.
+
+[[signal-processor]]
+id = "nfm"
+path = "./plugins/libnfm.so"
+[signal-processor.params]
+freq = "445949200Hz"
+
+[[channel]]
+id = "iq"
+capacity = 8
+type = "signal"
+
+[[channel]]
+id = "audio"
+capacity = 4
+publish = true
+
+[[channel]]
+id = "carrier"
+capacity = 4
+publish = true
+
+[[signal-graph]]
+id = "receiver"
+[signal-graph.ports]
+"signal-device.radio.iq_out" = "iq"
+"signal-processor.nfm.iq_in" = "iq"
+"signal-processor.nfm.audio_out" = "audio"
+"signal-processor.nfm.carrier_out" = "carrier"
+
+# Метрики и экспорт
+[system.metrics]
+enabled = true
+listen = "127.0.0.1:9091"
+path = "/metrics"
+collect_timeout = "2s"
+process = false
+const_labels = { site = "lab" }
+
+# Для отправки метрик через registry.push() укажите адрес Pushgateway
+# [system.metrics.push]
+# url = "https://push.example/"
+# username = "collector"
+# password = "${PUSH_PASSWORD}"
+
+[[metrics]]
+id = "jobs"
+prefix = "jobs"
+const_labels = { service = "worker" }
+export = true
+
+[[channel]]
+id = "results"
+capacity = 16
+
+[[channel.metrics]]
+registry = "jobs"
+collect = ["buffer", "traffic", "wait"]

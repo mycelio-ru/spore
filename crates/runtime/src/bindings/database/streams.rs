@@ -4,7 +4,7 @@ use futures_util::{StreamExt, stream::LocalBoxStream};
 use std::rc::Weak;
 use tokio::sync::watch;
 
-type Items = LocalBoxStream<'static, anyhow::Result<Value>>;
+type Items = LocalBoxStream<'static, crate::Result<Value>>;
 type Tx = Mutex<TransactionState>;
 struct State {
     action: &'static str,
@@ -146,7 +146,7 @@ impl Class for Cursor {
     }
 }
 
-fn event(n: database::surrealdb::Result<Notification<Value>>) -> anyhow::Result<Value> {
+fn event(n: database::surrealdb::Result<Notification<Value>>) -> crate::Result<Value> {
     let n = n?;
     let mut item = Object::new();
     item.insert("action", n.action.to_string());
@@ -158,7 +158,7 @@ fn event(n: database::surrealdb::Result<Notification<Value>>) -> anyhow::Result<
 fn row(
     metrics: &DatabaseMetrics,
     item: database::surrealdb::Result<StreamItem>,
-) -> anyhow::Result<Value> {
+) -> crate::Result<Value> {
     let mut result = Object::new();
     match item? {
         StreamItem::Row { statement, value } => {

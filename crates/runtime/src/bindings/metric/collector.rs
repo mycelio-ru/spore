@@ -141,8 +141,11 @@ pub(crate) fn respond(request: Request, ctx: &mut Context) {
         .get(&request.id)
         .map(|b| b.reader.clone());
     let result = reader
-        .ok_or_else(|| anyhow::anyhow!("collector owner stopped"))
-        .and_then(|r| r.invoke(ctx).map_err(|e| anyhow::anyhow!("{e}")));
+        .ok_or_else(|| crate::Error::CollectorStopped)
+        .and_then(|r| {
+            r.invoke(ctx)
+                .map_err(|e| crate::Error::Collector(format!("{e}")))
+        });
     if Instant::now() < request.deadline {
         let _ = request.reply.send(result);
     }
@@ -246,7 +249,6 @@ pub(super) fn gather(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResu
     .into())
 }
 
-#[cfg(feature = "metrics-push")]
 pub(super) fn selection(values: &JsValue, ctx: &mut Context) -> JsResult<Vec<JsValue>> {
     let values = array(values, ctx)?;
     for value in &values {
@@ -262,7 +264,6 @@ pub(super) fn selection(values: &JsValue, ctx: &mut Context) -> JsResult<Vec<JsV
     Ok(values)
 }
 
-#[cfg(feature = "metrics-push")]
 pub(super) fn selected(
     registry: &MetricRegistry,
     values: &[JsValue],
@@ -315,8 +316,7 @@ pub(super) fn selected(
 fn format(value: &JsValue) -> JsResult<Format> {
     match string(value)?.as_str() {
         "text" => Ok(Format::Text),
-        "protobuf" if cfg!(feature = "metrics-protobuf") => Ok(Format::Protobuf),
-        "protobuf" => Err(error("protobuf", "unavailable in this build")),
+        "protobuf" => Ok(Format::Protobuf),
         _ => Err(invalid("expected text or protobuf")),
     }
 }
@@ -363,9 +363,9 @@ pub(super) fn methods(class: &mut ClassBuilder<'_>) {
     );
 }
 
-#[cfg(all(feature = "process", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 fn process(this: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, registry) = registry(this, "write", ctx)?;
+    let (_, registry) = registry(this, "write", ctx)?;
     let mut pid = std::process::id() as i32;
     let mut namespace = String::new();
     if !a.get_or_undefined(0).is_undefined() {
@@ -398,7 +398,7 @@ fn process(this: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
         .map_err(|e| error("process", e))?;
     Ok(JsValue::undefined())
 }
-#[cfg(not(all(feature = "process", target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 fn process(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Err(error("process", "requires Linux and the process feature"))
+    Err(error("process", "requires Linux"))
 }

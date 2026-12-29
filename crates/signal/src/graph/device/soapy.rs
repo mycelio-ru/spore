@@ -1,5 +1,5 @@
+use crate::Result;
 use crate::processor::Stream;
-use anyhow::{Context, Result, bail, ensure};
 use signal_processor_abi::*;
 use std::{
     collections::BTreeSet,
@@ -75,7 +75,11 @@ impl Settings {
                 toml::Value::Integer(v) => v.to_string(),
                 toml::Value::Boolean(v) => v.to_string(),
                 toml::Value::Float(v) if v.is_finite() => v.to_string(),
-                _ => bail!("expected a scalar SoapySDR option '{key}'"),
+                _ => {
+                    return Err(crate::Error::SoapyOption(format!(
+                        "expected a scalar SoapySDR option '{key}'"
+                    )));
+                }
             };
             args.push((CString::new(key.as_str())?, CString::new(value)?));
         }
@@ -83,17 +87,14 @@ impl Settings {
     }
 
     pub fn open(&self, modes: &[SporeMode]) -> Result<RadioStream> {
-        let center = self
-            .center
-            .context("call setCenterFrequency before starting RX")?;
+        let center = self.center.ok_or(crate::Error::RxFrequency)?;
         self.open_stream(RX, center, modes)
     }
 
     pub fn open_tx(&self, center: f64, mode: SporeMode) -> Result<RadioStream> {
-        ensure!(
-            mode.scale == SPORE_SCALE_EXACT,
-            "TX requires a calibrated CS8 source"
-        );
+        if mode.scale != SPORE_SCALE_EXACT {
+            return Err(crate::Error::TxSource);
+        }
         self.open_stream(TX, center, &[mode])
     }
 
@@ -109,10 +110,9 @@ impl Settings {
             .iter()
             .any(|(k, v)| k.as_bytes() == b"driver" && v.as_bytes() == b"hackrf")
         {
-            ensure!(
-                std::path::Path::new("/dev/bus/usb").exists(),
-                "no USB access for HackRF"
-            );
+            if !(std::path::Path::new("/dev/bus/usb").exists()) {
+                return Err(crate::Error::Usb);
+            }
         }
         let api = Api::get()?;
         let keys: Vec<_> = self.args.iter().map(|(k, _)| k.as_ptr()).collect();
@@ -124,12 +124,17 @@ impl Settings {
         };
         // Soapy copies these strings during make. Repeated makes can return the same device.
         let device = unsafe { (api.SoapySDRDevice_make)(&args) };
-        ensure!(!device.is_null(), "open radio: {}", api.error());
+        if device.is_null() {
+            return Err(crate::Error::OpenRadio(format!(
+                "open radio: {}",
+                api.error()
+            )));
+        }
         if !OWNERS.lock().unwrap().insert(device.addr()) {
             unsafe {
                 (api.SoapySDRDevice_unmake)(device);
             }
-            bail!("SoapySDR device already owned by another signal-device");
+            return Err(crate::Error::DeviceOwned);
         }
         let mut radio = RadioStream {
             api,
@@ -177,11 +182,12 @@ impl Api {
     }
 
     fn check(&self, status: c_int, operation: &str) -> Result<()> {
-        ensure!(
-            status == 0,
-            "SoapySDR {operation} failed ({status}): {}",
-            self.status_error(status)
-        );
+        if status != 0 {
+            return Err(crate::Error::RadioOperation(format!(
+                "SoapySDR {operation} failed ({status}): {}",
+                self.status_error(status)
+            )));
+        }
         Ok(())
     }
 }
@@ -224,27 +230,41 @@ impl RadioStream {
         unsafe {
             let channels = (api.SoapySDRDevice_getNumChannels)(dev, direction);
             api.check((api.SoapySDRDevice_lastStatus)(), "read channel count")?;
-            ensure!(channels > 0, "device has no {label} channels");
+            if channels == 0 {
+                return Err(crate::Error::ChannelsUnavailable(format!(
+                    "device has no {label} channels"
+                )));
+            }
             let raw = (api.SoapySDRDevice_getNativeStreamFormat)(
                 dev,
                 direction,
                 0,
                 &mut self.mode.full_scale,
             );
-            ensure!(!raw.is_null(), "native format: {}", api.error());
+            if raw.is_null() {
+                return Err(crate::Error::NativeFormat(format!(
+                    "native format: {}",
+                    api.error()
+                )));
+            }
             let format = CStr::from_ptr(raw).to_owned();
             (api.SoapySDR_free)(raw.cast());
-            ensure!(
-                format.as_bytes() == b"CS8",
-                "unsupported native {label} format {format:?}, expected CS8"
-            );
-            ensure!(
-                self.mode.full_scale.is_finite() && self.mode.full_scale > 0.,
-                "invalid CS8 full scale"
-            );
+            if !(format.as_bytes() == b"CS8") {
+                return Err(crate::Error::SampleFormat(format!(
+                    "unsupported native {label} format {format:?}, expected CS8"
+                )));
+            }
+            if !(self.mode.full_scale.is_finite() && self.mode.full_scale > 0.) {
+                return Err(crate::Error::Scale);
+            }
             let mut count = 0;
             let raw = (api.SoapySDRDevice_getSampleRateRange)(dev, direction, 0, &mut count);
-            ensure!(!raw.is_null(), "sample rates: {}", api.error());
+            if raw.is_null() {
+                return Err(crate::Error::SampleRates(format!(
+                    "sample rates: {}",
+                    api.error()
+                )));
+            }
             let ranges = std::slice::from_raw_parts(raw, count).to_vec();
             (api.SoapySDR_free)(raw.cast());
             let rate = choose_rate(&ranges, modes, self.mode)?;
@@ -260,32 +280,33 @@ impl RadioStream {
             api.check((api.SoapySDRDevice_lastStatus)(), "read sample rate")?;
             self.center = (api.SoapySDRDevice_getFrequency)(dev, direction, 0);
             api.check((api.SoapySDRDevice_lastStatus)(), "read center")?;
-            ensure!(
-                self.center.is_finite() && self.center >= 0.,
-                "invalid {label} center"
-            );
-            ensure!(
-                self.mode.sample_rate_hz > 0. && self.mode.sample_rate_hz.is_finite(),
-                "invalid {label} sample rate"
-            );
-            ensure!(
-                modes.iter().any(|mode| mode.accepts(&self.mode)),
-                "incompatible {label} sample rate: requested {rate} Hz, device selected {} Hz",
-                self.mode.sample_rate_hz
-            );
+            if !(self.center.is_finite() && self.center >= 0.) {
+                return Err(crate::Error::Center(format!("invalid {label} center")));
+            }
+            if !(self.mode.sample_rate_hz > 0. && self.mode.sample_rate_hz.is_finite()) {
+                return Err(crate::Error::Rate(format!("invalid {label} sample rate")));
+            }
+            if !modes.iter().any(|mode| mode.accepts(&self.mode)) {
+                return Err(crate::Error::IncompatibleRate(format!(
+                    "incompatible {label} sample rate: requested {rate} Hz, device selected {} Hz",
+                    self.mode.sample_rate_hz
+                )));
+            }
             if direction == TX {
-                ensure!(
-                    self.center == center,
-                    "TX center mismatch: requested {center} Hz, device selected {} Hz",
-                    self.center
-                );
+                if self.center != center {
+                    return Err(crate::Error::TxCenter(format!(
+                        "TX center mismatch: requested {center} Hz, device selected {} Hz",
+                        self.center
+                    )));
+                }
                 api.check((api.SoapySDRDevice_setGain)(dev, TX, 0, 0.), "set TX gain")?;
                 let gain = (api.SoapySDRDevice_getGain)(dev, TX, 0);
                 api.check((api.SoapySDRDevice_lastStatus)(), "read TX gain")?;
-                ensure!(
-                    gain == 0.,
-                    "TX gain mismatch: expected 0 dB, device selected {gain} dB"
-                );
+                if gain != 0. {
+                    return Err(crate::Error::TxGain(format!(
+                        "TX gain mismatch: expected 0 dB, device selected {gain} dB"
+                    )));
+                }
             }
             self.stream = (api.SoapySDRDevice_setupStream)(
                 self.device,
@@ -295,10 +316,17 @@ impl RadioStream {
                 1,
                 ptr::null(),
             );
-            ensure!(!self.stream.is_null(), "setup {label}: {}", api.error());
+            if self.stream.is_null() {
+                return Err(crate::Error::Setup(format!(
+                    "setup {label}: {}",
+                    api.error()
+                )));
+            }
             let mtu = (api.SoapySDRDevice_getStreamMTU)(dev, self.stream);
             api.check((api.SoapySDRDevice_lastStatus)(), "read stream MTU")?;
-            ensure!(mtu != 0, "invalid {label} MTU");
+            if mtu == 0 {
+                return Err(crate::Error::Mtu(format!("invalid {label} MTU")));
+            }
             // Size reads to the driver transfer so one USB burst cannot overrun a short queue.
             self.frames = mtu.min(262_144);
         }
@@ -344,20 +372,22 @@ impl RadioStream {
                     biased;
                     _ = stop.wait_for(|s| *s) => break,
                     _ = owner.changed() => break,
-                    _ = tokio::time::sleep(Duration::from_secs(2)), if self.active => bail!("TX input timed out for 2 s"),
+                    _ = tokio::time::sleep(Duration::from_secs(2)), if self.active => return Err(crate::Error::TxInputTimeout),
                     block = stream.recv() => match block {
                         Ok(block) => block,
                         Err(SPORE_EOF | SPORE_CANCELLED) => break,
-                        Err(status) => bail!("TX input failed with status {status}"),
+                        Err(status) => return Err(crate::Error::TxStatus(format!("TX input failed with status {status}"))),
                     },
                 };
                 let info = block.info();
-                ensure!(
-                    info.flags & (SPORE_DISCONTINUITY | SPORE_HAS_LOST_FRAMES) == 0
-                        && expected.is_none_or(|position| position == info.position),
-                    "TX discontinuity at frame {}",
-                    info.position
-                );
+                if !(info.flags & (SPORE_DISCONTINUITY | SPORE_HAS_LOST_FRAMES) == 0
+                    && expected.is_none_or(|position| position == info.position))
+                {
+                    return Err(crate::Error::Discontinuity(format!(
+                        "TX discontinuity at frame {}",
+                        info.position
+                    )));
+                };
                 expected = Some(info.position + info.frames);
                 let mut bytes = block.bytes();
                 let mut progress = Instant::now();
@@ -387,24 +417,25 @@ impl RadioStream {
                         || (written == TIMEOUT
                             && unsafe { (self.api.SoapySDRDevice_lastStatus)() } == 0)
                     {
-                        ensure!(
-                            progress.elapsed() < Duration::from_secs(2),
-                            "SoapySDR TX timed out for 2 s"
-                        );
+                        if progress.elapsed() >= Duration::from_secs(2) {
+                            return Err(crate::Error::TxTimeout);
+                        }
                         if written == 0 {
                             std::thread::sleep(Duration::from_millis(1));
                         }
                         continue;
                     }
-                    ensure!(
-                        written > 0,
-                        "SoapySDR writeStream failed ({written}): {}",
-                        self.api.status_error(written)
-                    );
-                    ensure!(
-                        written as usize <= count,
-                        "invalid TX write count {written}"
-                    );
+                    if written <= 0 {
+                        return Err(crate::Error::WriteStream(format!(
+                            "SoapySDR writeStream failed ({written}): {}",
+                            self.api.status_error(written)
+                        )));
+                    }
+                    if written as usize > count {
+                        return Err(crate::Error::WriteCount(format!(
+                            "invalid TX write count {written}"
+                        )));
+                    }
                     bytes = &bytes[written as usize * 2..];
                     if frames == 0 {
                         tracing::info!(
@@ -458,7 +489,7 @@ impl RadioStream {
             if let Err(e) = self.api.check(code, "deactivate TX") {
                 return match result {
                     Ok(()) => Err(e),
-                    Err(cause) => Err(cause.context(e)),
+                    Err(cause) => Err(crate::Error::Rollback(e.to_string(), Box::new(cause))),
                 };
             }
             tracing::info!(
@@ -507,10 +538,9 @@ impl RadioStream {
                     50_000,
                 )
             };
-            if let Some(block_flags) = status
-                .receive(read, flags)
-                .with_context(|| api.status_error(read))?
-            {
+            if let Some(block_flags) = status.receive(read, flags).map_err(|source| {
+                crate::Error::RadioStatus(api.status_error(read), Box::new(source))
+            })? {
                 info.flags = block_flags;
                 info.frames = read as u64;
             }
@@ -543,12 +573,15 @@ impl RxStatus {
                     self.overflows += 1;
                     self.gap = true;
                 }
-                n => bail!("SoapySDR readStream failed ({n})"),
+                n => {
+                    return Err(crate::Error::ReadStream(format!(
+                        "SoapySDR readStream failed ({n})"
+                    )));
+                }
             }
-            ensure!(
-                self.stalled.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(2),
-                "SoapySDR RX timed out for 2 s"
-            );
+            if self.stalled.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(2) {
+                return Err(crate::Error::RxTimeout);
+            }
             return Ok(None);
         }
         self.stalled = None;
@@ -594,12 +627,15 @@ fn choose_rate(ranges: &[Range], modes: &[SporeMode], native: SporeMode) -> Resu
             return Ok(rate);
         }
     }
-    ensure!(
-        compatible_scale,
-        "incompatible native CS8 full scale {}",
-        native.full_scale
-    );
-    ensure!(!ranges.is_empty(), "device reported no sample rates");
+    if !compatible_scale {
+        return Err(crate::Error::FullScale(format!(
+            "incompatible native CS8 full scale {}",
+            native.full_scale
+        )));
+    }
+    if ranges.is_empty() {
+        return Err(crate::Error::NoRates);
+    }
     let available = ranges
         .iter()
         .map(|r| {
@@ -613,7 +649,9 @@ fn choose_rate(ranges: &[Range], modes: &[SporeMode], native: SporeMode) -> Resu
         })
         .collect::<Vec<_>>()
         .join(", ");
-    bail!("no compatible sample rate, device offers {available}")
+    Err(crate::Error::UnavailableRate(format!(
+        "no compatible sample rate, device offers {available}"
+    )))
 }
 
 #[cfg(test)]

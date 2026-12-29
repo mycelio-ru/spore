@@ -36,12 +36,13 @@ impl Stream {
         pool: Arc<BlockPool>,
         generation: u64,
         center_hz: Option<f64>,
-    ) -> anyhow::Result<Arc<Self>> {
-        anyhow::ensure!(channel.can_close(), "stream must control queue closure");
-        anyhow::ensure!(
-            center_hz.is_none_or(|hz| hz.is_finite() && pool.mode().kind() == Some(SPORE_IQ)),
-            "center frequency requires an I/Q stream and a finite value"
-        );
+    ) -> crate::Result<Arc<Self>> {
+        if !channel.can_close() {
+            return Err(crate::Error::QueueClosure);
+        }
+        if !(center_hz.is_none_or(|hz| hz.is_finite() && pool.mode().kind() == Some(SPORE_IQ))) {
+            return Err(crate::Error::CenterMode);
+        }
         Ok(Arc::new(Self {
             channel,
             pool,

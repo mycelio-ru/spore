@@ -3,26 +3,26 @@
 instance_threads = 2
 
 [runtime.database]
-endpoint = "@DATABASE@"
+endpoint = "${SPORE_DATABASE}"
 namespace = "examples"
-database = "@DB_NAME@"
-username_env = "RADIO_DB_USER"
-password_env = "RADIO_DB_PASSWORD"
+database = "${SPORE_DB_NAME}"
+username = "${RADIO_DB_USER}"
+password = "${RADIO_DB_PASSWORD}"
 
 [[volume]]
 id = "archive"
-path = "@ARCHIVE@"
+path = "${SPORE_ARCHIVE}"
 
 [[http-client]]
 id = "studio"
-base_url = "@BASE_URL@"
-timeout_ms = 15000
+base_url = "${SPORE_BASE_URL}"
+timeout = "15s"
 
 [[model]]
 id = "flash"
 engine = "openai-chat"
 http_client = "studio"
-api_key = "@API_KEY@"
+api_key = "${SPORE_API_KEY}"
 model = "qwen3.7-flash"
 enable_thinking = false
 max_context_tokens = 8192
@@ -35,7 +35,7 @@ max_entries = 256
 [[agent]]
 id = "radio-helper"
 model = "flash"
-tools = "@TOOLS@"
+tools = "${SPORE_TOOLS}"
 instruction = """
 Ты голосовой помощник общего радиоканала. Твой текст сразу звучит в эфире.
 Отвечай по-русски одной фразой до восьми слов. Не выводи код, JSON, имена инструментов и их аргументы.
@@ -54,10 +54,10 @@ instruction = """
 concurrency = "sequential"
 reserve_tokens = 512
 [agent.limits]
-max_steps = "@STEPS@"
+max_steps = "${SPORE_STEPS}"
 max_tool_calls = 1
-max_tool_result_bytes = 16384
-timeout_ms = 15000
+max_tool_result_size = "16KiB"
+timeout = "15s"
 [[agent.memory]]
 id = "radio"
 scope = "shared"

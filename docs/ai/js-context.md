@@ -4,7 +4,7 @@
 
 ## Как устроено сейчас
 
-1. [Запуск инстанса в пуле](../../crates/runtime/src/pool.rs), [локальный запуск](../../crates/runtime/src/lib.rs) через `Executor::new`, [HTTP](../../crates/runtime/src/http.rs), хуки и инструменты модулей сходятся в [`Executor::for_module`](../../crates/runtime/src/executor.rs). HTTP передаёт пустые переменные и опубликованные каналы с новым ID.
+1. [Запуск инстанса в пуле](../../crates/runtime/src/pool.rs), [локальный запуск](../../crates/runtime/src/runtime.rs) через `Executor::new`, [HTTP](../../crates/runtime/src/http.rs), хуки и инструменты модулей сходятся в [`Executor::for_module`](../../crates/runtime/src/executor.rs). HTTP передаёт пустые переменные и опубликованные каналы с новым ID.
 2. [JsContextBuilder](../../crates/runtime/src/executor/context.rs) готовит [загрузчик](../../crates/runtime/src/executor/loader.rs) с каноническим путём `module_dir`, [очередь Jobs](../../crates/runtime/src/executor/jobs.rs) и контекст Boa. Затем исполнитель вызывает [`bindings::register`](../../crates/runtime/src/bindings/mod.rs), разбирает файл точки входа и добавляет его в кеш загрузчика. [Разрешение путей и чтение](exec-pool.md#422-длительные-нативные-вызовы) точки входа и импортов выполняются в блокирующем пуле. Разбор, кеш и выполнение модуля остаются в потоке владельца контекста.
 3. Регистрация устанавливает выбранные API и необходимые им данные. При включённом `channel` класс `Channel` доступен даже с пустым реестром. [`ChannelAccess`](../../crates/runtime/src/bindings/channel.rs) при освобождении отменяет операции своего ID.
 4. `JsContext::execute` следит за остановкой и очищает ресурсы. Сигнал остановки и `ExecutionContext` устанавливает билдер до регистрации глобальных имён. После завершения, ошибки загрузки или освобождения среды снимается запись с уникальным ID в реестре текущего runtime.
@@ -163,7 +163,7 @@ after_ready = [{ module = "telemetry", handler = "onReady", capabilities = ["con
 
 В контрольном опыте два контекста создали на разных потоках. С помощью барьера удерживали ответ до выполнения `6 * 7` вторым контекстом. Первый продолжил исполнение с прежним стеком, геттер вызван один раз. Вариант с явным `await` на общем исполнителе проверен [тестом Spore](../../crates/runtime/src/executor/tests.rs) `rust_promise_resumes_its_owner_once_after_peer_runs`.
 
-**Вывод.** Уменьшение бюджета и [отдельный поток для БД](../../crates/runtime/src/agents/recovery/storage.rs) оставляют вызывающий поток заблокированным. Штатного способа приостановить посреди синхронного геттера только один контекст в проверенном API Boa не нашли.
+**Вывод.** Уменьшение бюджета и [отдельный поток для БД](../../crates/agent/src/registry/recovery/storage.rs) оставляют вызывающий поток заблокированным. Штатного способа приостановить посреди синхронного геттера только один контекст в проверенном API Boa не нашли.
 
 Проверки приостановки синхронного вызова и распределения инстансов по потокам вынесены в [EXEC_POOL](exec-pool.md#3-план-реализации-exec_pool).
 
@@ -202,7 +202,7 @@ cargo test -p runtime --lib executor::tests::isolation::process_isolation
 
 ## Порядок проверки
 
-[Тесты среды](../../crates/runtime/src/executor/context.rs) запускаются командой `cargo test -p runtime --lib executor::`. [Тесты лимитов](../../crates/runtime/src/executor/tests/limits.rs) можно запустить отдельно через `cargo test -p runtime --lib executor::tests::limits`. Учёт активных контекстов проверяет `cargo test -p runtime --test entity_metrics counts_concurrent_runs`.
+[Тесты среды](../../crates/runtime/src/executor/context.rs) запускаются командой `cargo test -p runtime --lib executor::`. [Тесты лимитов](../../crates/runtime/src/executor/tests/limits.rs) можно запустить отдельно через `cargo test -p runtime --lib executor::tests::limits`. Учёт активных контекстов проверяет `cargo test -p server --test entity_metrics counts_concurrent_runs`.
 
 - [x] Выделить создание и очистку среды с прежним набором API. Сверить тесты исполнителя, инстансов, HTTP и WebSocket.
 - [x] Создать пустой контекст без модуля. Проверить завершение ожидающего вызова при остановке с отключённым `Instance`. Отдельно проверить исключение при импорте и отсутствие утечек.

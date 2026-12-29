@@ -26,8 +26,6 @@
       <sourceFolder url="file://$MODULE_DIR$/crates/inference/tests" isTestSource="true" />
       <sourceFolder url="file://$MODULE_DIR$/crates/database/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/database/tests" isTestSource="true" />
-      <sourceFolder url="file://$MODULE_DIR$/crates/spore-http/src" isTestSource="false" />
-      <sourceFolder url="file://$MODULE_DIR$/crates/spore-http/tests" isTestSource="true" />
       <sourceFolder url="file://$MODULE_DIR$/crates/audio/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/message/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/message/tests" isTestSource="true" />
@@ -40,8 +38,9 @@
       <sourceFolder url="file://$MODULE_DIR$/crates/signal/processor/sdk/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/signal/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/agent/src" isTestSource="false" />
-      <sourceFolder url="file://$MODULE_DIR$/crates/llm/src" isTestSource="false" />
-      <sourceFolder url="file://$MODULE_DIR$/crates/llm/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/access/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/http/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/http/tests" isTestSource="true" />
       <excludeFolder url="file://$MODULE_DIR$/target" />
     </content>
     <orderEntry type="inheritedJdk" />

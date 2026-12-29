@@ -36,7 +36,7 @@ fn connect(existing: Option<Client>, args: &[JsValue], ctx: &mut Context) -> JsR
         if !access::policy(ctx).dynamic_database() {
             access::denied(ctx)?;
         }
-        let url = crate::config::parse_endpoint(&string(args.get_or_undefined(0))?)
+        let url = agent::databases::parse_endpoint(&string(args.get_or_undefined(0))?)
             .map_err(|_| invalid("expected HTTP or WebSocket endpoint without credentials"))?;
         let options = value::options(args.get_or_undefined(1), ctx)?;
         let field = |key| match options.get(key) {
@@ -164,7 +164,7 @@ impl Call {
         })
     }
 
-    async fn execute(self, client: &Sdk, owner: MeasuredClient<'_>) -> anyhow::Result<Value> {
+    async fn execute(self, client: &Sdk, owner: MeasuredClient<'_>) -> crate::Result<Value> {
         match self {
             Self::Health => owner.request(client.health()).await?,
             Self::Version => {
@@ -187,7 +187,7 @@ impl Call {
                     (Some(ns), Some(db)) => owner.request(client.use_ns(ns).use_db(db)).await?,
                     (Some(ns), None) => owner.request(client.use_ns(ns)).await?,
                     (None, Some(db)) => owner.request(client.use_db(db)).await?,
-                    (None, None) => anyhow::bail!("expected namespace or database"),
+                    (None, None) => return Err(crate::Error::Namespace),
                 };
                 return Ok(selection(selected));
             }
@@ -199,7 +199,7 @@ impl Call {
             Self::Run(name, args) => return Ok(owner.request(client.run(name).args(args)).await?),
             Self::Signup(o) => {
                 let credentials = auth::Record::<Object>::from_value(Value::Object(o))
-                    .map_err(|_| anyhow::anyhow!("invalid signup credentials"))?;
+                    .map_err(|_| crate::Error::Signup)?;
                 return Ok(owner
                     .request(client.signup(credentials))
                     .await?
@@ -219,7 +219,7 @@ impl Call {
                     auth::Root::from_value(Value::Object(o))
                         .map(|credentials| client.signin(credentials))
                 }
-                .map_err(|_| anyhow::anyhow!("invalid signin credentials"))?;
+                .map_err(|_| crate::Error::Signin)?;
                 let token = owner.request(signin).await?;
                 return Ok(token.into_value());
             }

@@ -77,41 +77,43 @@ def model(cloud, failure):
 
 
 def prepare(work, serial, archive, url, key, frontend, search=None):
-    echo.prepare(work, serial, True, worker=PROJECT / "helper.js")
+    env = echo.prepare(work, serial, True, worker=PROJECT / "helper.js")
     config = work / "config.toml"
     config.chmod(0o600)
-    base = config.read_text().replace("speech = true", "speech = true\nhelper = true")
+    base = config.read_text().replace('speech = "${SPORE_SPEECH}"', 'speech = "${SPORE_SPEECH}"\nhelper = true')
     base = base.replace('path = "models/tts.onnx"', 'path = "models/tiny-voca-ru.onnx"')
     shutil.copyfile(PROJECT / "voice.js", work / "lib/voice.js")
-    base += f"""
+    base += """
 [[http-client]]
 id = "phonemes"
-base_url = "{frontend[0]}"
-headers = {{ Authorization = "{frontend[1]}" }}
-timeout_ms = 3000
-max_response_bytes = 16384
+base_url = "${SPORE_PHONEMES_URL}"
+headers = { Authorization = "${SPORE_PHONEMES_AUTH}" }
+timeout = "3s"
+max_response_size = "16KiB"
 """
     # Never drop a cancellation. A stale response must not block a newer one.
     base = base.replace('capacity = 1\npolicy = "drop"', 'capacity = 8\npolicy = "block"', 1)
     base = base.replace('capacity = 1\npolicy = "drop"', 'capacity = 2\npolicy = "drop"', 1)
-    config.write_text(base + "\n" + settings(archive, url, key, live=bool(serial), search=search))
+    extra, variables = settings(archive, url, key, live=bool(serial), search=search)
+    config.write_text(base + "\n" + extra)
+    return dict(env, **variables, SPORE_PHONEMES_URL=frontend[0], SPORE_PHONEMES_AUTH=frontend[1])
 
 
 def settings(archive, url, key, *, live=False, search=None):
     template = (PROJECT / "config.toml").read_text()
     values = {"ARCHIVE": str(archive), "BASE_URL": url.rstrip("/") + "/", "API_KEY": key,
-              "TOOLS": ["web_search"] if search else [],
-              "STEPS": 2 if search else 1,
+              "TOOLS": json.dumps(["web_search"] if search else []),
+              "STEPS": "2" if search else "1",
               "DB_NAME": "radio" if live else "radio_test",
               "DATABASE": os.getenv("RADIO_DB_URL", "ws://127.0.0.1:18000")}
     if search:
         template += "\n" + (PROJECT / "search.toml").read_text()
         values.update(SEARCH_URL=search[0], SEARCH_AUTH="Bearer " + search[1])
-    return re.sub(r'"@(\w+)@"', lambda m: json.dumps(values[m[1]], ensure_ascii=False), template)
+    return template, {"SPORE_" + name: value for name, value in values.items()}
 
 
-def simulate(work, archive, cloud, failure, voice):
-    trace, _ = echo.capture(work, 2, lambda log: "Radio 2 sent" in log)
+def simulate(work, env, archive, cloud, failure, voice):
+    trace, _ = echo.capture(work, env, 2, lambda log: "Radio 2 sent" in log)
     events = trace.read_text().splitlines()
     if events.count("start tx") != 2 or events[:4] != ["setup rx", "start rx", "carrier off", "carrier off"]:
         raise RuntimeError(f"Unexpected radio transitions: {events}")
@@ -182,10 +184,10 @@ def main():
         work = Path(directory)
         archive = (PROJECT if args.ptt else work) / "archive"
         archive.mkdir(mode=0o700, exist_ok=True)
-        prepare(work, args.ptt, archive, *endpoint, frontend=local, search=search)
+        env = prepare(work, args.ptt, archive, *endpoint, frontend=local, search=search)
         if args.ptt:
-            return echo.live(work)
-        simulate(work, archive, args.cloud, args.failure, args.voice)
+            return echo.live(work, env)
+        simulate(work, env, archive, args.cloud, args.failure, args.voice)
 
 
 if __name__ == "__main__":

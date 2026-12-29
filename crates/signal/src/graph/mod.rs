@@ -5,9 +5,9 @@ mod plan;
 mod resource;
 mod route;
 mod slots;
+use crate::Result;
 use crate::processor::{PortBinding, SignalProcessor, Stream};
 use crate::stream::{BlockPool, StreamBlock};
-use anyhow::{Context, Result, ensure};
 use channel::Channel;
 use device::{Backend, Device, Transmit, sigmf, soapy};
 use futures_util::{
@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 const BLOCK_FRAMES: usize = 4096;
 
-type Outcome = Result<&'static str, String>;
+type Outcome = Result<&'static str, Arc<crate::Error>>;
 type Completion = watch::Receiver<Option<Outcome>>;
 pub enum Action {
     Tune(f64),
@@ -86,7 +86,7 @@ impl Signals {
                 }
                 _ => continue,
             }
-            .with_context(|| key.clone())?;
+            .map_err(|source| crate::Error::Device(key.clone(), Box::new(source)))?;
             resources.insert(key, Resource::Device(Device::new(backend)));
         }
         let mut devices = BTreeMap::new();
@@ -124,8 +124,9 @@ impl Signals {
             .map(|(id, g)| {
                 Ok((
                     id.clone(),
-                    Plan::new(&config, g, &resources, &slots)
-                        .with_context(|| format!("signal-graph '{id}'"))?,
+                    Plan::new(&config, g, &resources, &slots).map_err(|source| {
+                        crate::Error::Graph(format!("signal-graph '{id}'"), Box::new(source))
+                    })?,
                 ))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
@@ -209,16 +210,19 @@ impl Signals {
             });
         }
         async move {
-            let Some(mut done) = rx.await.context("graph controller stopped")?? else {
+            let Some(mut done) = rx
+                .await
+                .map_err(|source| crate::Error::Controller(Box::new(source)))??
+            else {
                 return Ok(None);
             };
             let result = done
                 .wait_for(Option::is_some)
                 .await
-                .context("graph controller stopped")?
+                .map_err(|source| crate::Error::Completion(Box::new(source)))?
                 .clone()
                 .unwrap();
-            result.map(Some).map_err(anyhow::Error::msg)
+            result.map(Some).map_err(crate::Error::Worker)
         }
     }
     pub async fn stop_all(&self) {
@@ -229,7 +233,7 @@ impl Signals {
 struct Run {
     resume_rx: Option<String>,
     resources: Vec<String>,
-    failures: Vec<String>,
+    failures: Vec<Arc<crate::Error>>,
     generation: u64,
     streams: BTreeMap<String, Arc<Stream>>,
     stop: watch::Sender<bool>,
@@ -281,9 +285,9 @@ impl Driver {
                             self.finish(&id, Ok("stopped")).await.map(|()| None)
                         },
                         Action::Wait => self.history.get(&id).cloned().map(Some)
-                            .with_context(|| format!("graph '{id}' has no successful start")),
+                            .ok_or_else(|| crate::Error::NoStart(format!("graph '{id}' has no successful start"))),
                     };
-                    let _ = request.response.send(reply.with_context(|| format!("{kind} '{id}'")));
+                    let _ = request.response.send(reply.map_err(|source| crate::Error::Request(format!("{kind} '{id}'"),Box::new(source))));
                 }
             }
         }
@@ -308,17 +312,18 @@ impl Driver {
 
     fn tune(&mut self, id: &str, hz: f64) -> Result<()> {
         let key = format!("signal-device '{id}'");
-        ensure!(hz.is_finite() && hz >= 0., "invalid center frequency");
-        ensure!(
-            !self.runs.values().any(|r| r.resources.contains(&key)),
-            "stop all graphs using this device before retuning"
-        );
+        if !(hz.is_finite() && hz >= 0.) {
+            return Err(crate::Error::Frequency);
+        }
+        if self.runs.values().any(|r| r.resources.contains(&key)) {
+            return Err(crate::Error::Running);
+        }
         let Some(Resource::Device(Device {
             backend: Backend::Radio(settings),
             ..
         })) = self.resources.get_mut(&key)
         else {
-            anyhow::bail!("center frequency is fixed or unavailable");
+            return Err(crate::Error::FixedCenter);
         };
         settings.center = Some(hz);
         Ok(())
@@ -335,26 +340,26 @@ impl Driver {
         let plan = self
             .plans
             .get(graph)
-            .with_context(|| format!("unknown graph '{graph}'"))?;
-        ensure!(
-            plan.transmitter.as_ref() == Some(&key),
-            "graph '{graph}' has no TX port on this device"
-        );
-        ensure!(
-            hz.is_finite() && hz > 0.,
-            "expected positive TX frequency in Hz"
-        );
-        ensure!(
-            matches!(owner.has_changed(), Ok(false)),
-            "PTT already released"
-        );
+            .ok_or_else(|| crate::Error::UnknownGraphId(format!("unknown graph '{graph}'")))?;
+        if plan.transmitter.as_ref() != Some(&key) {
+            return Err(crate::Error::TxPort(format!(
+                "graph '{graph}' has no TX port on this device"
+            )));
+        }
+        if !(hz.is_finite() && hz > 0.) {
+            return Err(crate::Error::TxFrequency);
+        }
+        if !matches!(owner.has_changed(), Ok(false)) {
+            return Err(crate::Error::PttReleased);
+        }
         let mut active = self.runs.iter().filter(|(_, r)| r.resources.contains(&key));
         let resume = if let Some((id, _)) = active.next() {
-            ensure!(self.plans[id].transmitter.is_none(), "PTT already active");
-            ensure!(
-                active.next().is_none(),
-                "cannot interrupt a shared RX device"
-            );
+            if self.plans[id].transmitter.is_some() {
+                return Err(crate::Error::PttActive);
+            }
+            if active.next().is_some() {
+                return Err(crate::Error::SharedRx);
+            }
             Some(id.clone())
         } else {
             None
@@ -369,15 +374,18 @@ impl Driver {
                 && !*self.shutdown.borrow()
                 && let Err(restore) = self.start(&id, None).await
             {
-                return Err(e.context(format!("RX restart '{id}' failed: {restore:#}")));
+                return Err(crate::Error::Rollback(
+                    format!("RX restart '{id}' failed: {restore:#}"),
+                    Box::new(e),
+                ));
             }
             return Err(e);
         }
         self.runs.get_mut(graph).unwrap().resume_rx = resume;
         if *self.shutdown.borrow() || grant.send(()).is_err() {
-            self.finish(graph, Err("PTT released during startup".into()))
+            self.finish(graph, Err(Arc::new(crate::Error::StartupRelease)))
                 .await?;
-            anyhow::bail!("PTT released during startup");
+            return Err(crate::Error::StartupRelease);
         }
         Ok(())
     }
@@ -396,12 +404,13 @@ impl Driver {
     }
 
     async fn start(&mut self, id: &str, mut tx: Option<Transmit>) -> Result<()> {
-        ensure!(!*self.shutdown.borrow(), "signal graph controller stopping");
-        let plan = self.plans.get(id).context("unknown graph")?;
-        ensure!(
-            plan.transmitter.is_some() == tx.is_some(),
-            "TX requires explicit SignalDevice.ptt(graph, hz)"
-        );
+        if *self.shutdown.borrow() {
+            return Err(crate::Error::Stopping);
+        }
+        let plan = self.plans.get(id).ok_or(crate::Error::UnknownGraph)?;
+        if plan.transmitter.is_some() != tx.is_some() {
+            return Err(crate::Error::ExplicitPtt);
+        }
         if self.runs.contains_key(id) {
             return Ok(());
         }
@@ -419,31 +428,34 @@ impl Driver {
                 .iter()
                 .filter(|p| self.runs[other].resources.contains(p))
             {
-                ensure!(
-                    plan.ports(p) == old.ports(p),
-                    "{p} has different bindings in active graph '{other}'"
-                );
+                if plan.ports(p) != old.ports(p) {
+                    return Err(crate::Error::PortConflict(format!(
+                        "{p} has different bindings in active graph '{other}'"
+                    )));
+                }
             }
         }
-        ensure!(
-            plan.missing.is_empty(),
-            "missing required ports: {}",
-            plan.missing.join(", ")
-        );
+        if !plan.missing.is_empty() {
+            return Err(crate::Error::RequiredPorts(format!(
+                "missing required ports: {}",
+                plan.missing.join(", ")
+            )));
+        }
         for flow in &plan.flows {
             if flow.source.kind == "signal-processor" {
                 flow.mode()?;
             }
         }
-        ensure!(
-            plan.external.is_empty(),
-            "device adapter unavailable for {}",
-            plan.external.join(", ")
-        );
+        if !plan.external.is_empty() {
+            return Err(crate::Error::NoAdapter(format!(
+                "device adapter unavailable for {}",
+                plan.external.join(", ")
+            )));
+        }
         self.generation = self
             .generation
             .checked_add(1)
-            .context("graph generation exhausted")?;
+            .ok_or(crate::Error::Generation)?;
         let generation = self.generation;
         let mut streams = BTreeMap::new();
         let mut captures = BTreeMap::new();
@@ -453,39 +465,48 @@ impl Driver {
             let root = live.get(&flow.source.channel);
             let key = flow.source.resource();
             let (pool, source_generation, center) = if reused {
-                let root = root.context("missing stream for active processor")?;
-                ensure!(
-                    flow.accepts(&root.pool.mode()),
-                    "active mode {} incompatible with {}",
-                    plan::describe(&root.pool.mode()),
-                    flow.modes()
-                );
-                ensure!(
-                    !root.is_closed(),
-                    "{}: source generation has ended",
-                    flow.source.name()
-                );
+                let root = root.ok_or(crate::Error::StreamMissing)?;
+                if !flow.accepts(&root.pool.mode()) {
+                    return Err(crate::Error::ModeMismatch(format!(
+                        "active mode {} incompatible with {}",
+                        plan::describe(&root.pool.mode()),
+                        flow.modes()
+                    )));
+                }
+                if root.is_closed() {
+                    return Err(crate::Error::Ended(format!(
+                        "{}: source generation has ended",
+                        flow.source.name()
+                    )));
+                }
                 (root.pool.clone(), root.generation, root.center_hz)
             } else {
                 let (mode, center, capacity) = match &self.resources[&key] {
                     Resource::Device(device) => {
                         let modes = flow.choices();
-                        ensure!(
-                            !modes.is_empty(),
-                            "no compatible capture mode: {}",
-                            flow.modes()
-                        );
+                        if modes.is_empty() {
+                            return Err(crate::Error::Capture(format!(
+                                "no compatible capture mode: {}",
+                                flow.modes()
+                            )));
+                        }
                         let backend = device.backend.clone();
                         let capture = tokio::task::spawn_blocking(move || backend.open(&modes))
                             .await?
-                            .with_context(|| format!("{key}: {}", flow.modes()))?;
+                            .map_err(|e| {
+                                crate::Error::IncompatibleMode(
+                                    format!("{key}: {}", flow.modes()),
+                                    Box::new(e),
+                                )
+                            })?;
                         let (mode, center, frames) = capture.settings();
-                        ensure!(
-                            flow.accepts(&mode),
-                            "actual capture mode {} incompatible with {}",
-                            plan::describe(&mode),
-                            flow.modes()
-                        );
+                        if !flow.accepts(&mode) {
+                            return Err(crate::Error::ActualMode(format!(
+                                "actual capture mode {} incompatible with {}",
+                                plan::describe(&mode),
+                                flow.modes()
+                            )));
+                        }
                         captures.insert(key, capture);
                         (mode, center, frames)
                     }
@@ -497,18 +518,18 @@ impl Driver {
                         capacity,
                         flow.pool_count,
                         Some(self.pool_waits.clone()),
-                    )
-                    .map_err(anyhow::Error::msg)?,
+                    )?,
                     generation,
                     center,
                 )
             };
             for ch in &flow.channels {
                 if let Some(s) = live.get(ch) {
-                    ensure!(
-                        reused && Arc::ptr_eq(&s.pool, &pool),
-                        "channel '{ch}' belongs to another running stream"
-                    );
+                    if !(reused && Arc::ptr_eq(&s.pool, &pool)) {
+                        return Err(crate::Error::StreamBusy(format!(
+                            "channel '{ch}' belongs to another running stream"
+                        )));
+                    }
                     streams.insert(ch.clone(), Arc::clone(s));
                 } else {
                     let slot = &self.slots[ch];
@@ -569,7 +590,10 @@ impl Driver {
                     .await
                 {
                     if let Some(cleanup) = self.release(&started, streams, SPORE_CANCELLED).await {
-                        return Err(e.context(format!("rollback: {cleanup}")));
+                        return Err(crate::Error::Rollback(
+                            format!("rollback: {cleanup}"),
+                            Box::new(e),
+                        ));
                     }
                     return Err(e);
                 }
@@ -610,7 +634,8 @@ impl Driver {
         owner: Option<watch::Receiver<()>>,
     ) -> (watch::Sender<bool>, Monitor) {
         let (stop, mut signal) = watch::channel(false);
-        let mut resources = FuturesUnordered::<BoxFuture<'static, Result<(), String>>>::new();
+        let mut resources =
+            FuturesUnordered::<BoxFuture<'static, Result<(), Arc<crate::Error>>>>::new();
         for p in order {
             let mut done = self.resources[p].completion();
             let p = p.clone();
@@ -618,10 +643,10 @@ impl Driver {
                 async move {
                     done.wait_for(Option::is_some)
                         .await
-                        .map_err(|_| format!("{p} disconnected"))?
+                        .map_err(|_| Arc::new(crate::Error::Disconnected(p.clone())))?
                         .clone()
                         .unwrap()
-                        .map_err(|e| format!("{p}: {e}"))
+                        .map_err(|e| Arc::new(crate::Error::Resource(p.clone(), e.clone())))
                 }
                 .boxed(),
             );
@@ -632,7 +657,7 @@ impl Driver {
                 async move {
                     match stream.wait_closed().await {
                         SPORE_EOF => Ok(()),
-                        s => Err(format!("stream ended with status {s}")),
+                        s => Err(Arc::new(crate::Error::StreamStatus(s))),
                     }
                 }
                 .boxed(),
@@ -783,22 +808,22 @@ impl Driver {
             && !*self.shutdown.borrow()
             && let Err(e) = self.start(&rx, None).await
         {
-            failures.push(format!("RX restart '{rx}' failed: {e:#}"));
+            failures.push(Arc::new(crate::Error::RestartRx(rx, Box::new(e))));
         }
         if !failures.is_empty() {
             failures.extend(outcome.err());
-            outcome = Err(failures.join("; "));
+            outcome = Err(Arc::new(crate::Error::Shutdown(failures)));
         }
         self.count.send_replace(self.runs.len());
         run.result.send_replace(Some(outcome.clone()));
-        outcome.map(|_| ()).map_err(anyhow::Error::msg)
+        outcome.map(|_| ()).map_err(crate::Error::Worker)
     }
     async fn release(
         &mut self,
         resources: &[String],
         streams: BTreeMap<String, Arc<Stream>>,
         status: SporeStatus,
-    ) -> Option<String> {
+    ) -> Option<Arc<crate::Error>> {
         let mut failures = Vec::new();
         self.route(None).await;
         // Wake all retiring workers before waiting for a single plugin's stop callback.
@@ -820,9 +845,9 @@ impl Driver {
                 processor.halt().await
             };
             if let Some(Err(e)) = &*done.borrow() {
-                failures.push(format!("{p}: {e}"));
+                failures.push(Arc::new(crate::Error::Resource(p.clone(), e.clone())));
             } else if let Err(e) = stopped {
-                failures.push(format!("{p}: {e:#}"));
+                failures.push(Arc::new(crate::Error::Resource(p.clone(), Arc::new(e))));
             }
         }
         // Different branches of a shared source use distinct streams but the same pool.
@@ -838,6 +863,6 @@ impl Driver {
             }
         }
         failures.reverse();
-        (!failures.is_empty()).then(|| failures.join("; "))
+        (!failures.is_empty()).then(|| Arc::new(crate::Error::Shutdown(failures)))
     }
 }

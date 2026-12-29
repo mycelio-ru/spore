@@ -1,4 +1,4 @@
-(channel => {
+((channel, classes) => {
     class SporeError extends Error {
         constructor(message, options) {
             super(message, options);
@@ -9,6 +9,12 @@
     class ToolError extends SporeError {}
     class AgentError extends SporeError {}
     class TimeoutError extends SporeError {}
+    class MemoryError extends SporeError {}
+    class DatabaseError extends SporeError {}
+    class JsError extends SporeError {}
+    class A2AError extends AgentError {}
+    class ArtifactError extends AgentError {}
+    class RecoveryError extends AgentError {}
     class AccessDeniedError extends SporeError {
         constructor() { super("Access denied"); }
     }
@@ -23,8 +29,24 @@
         }
     }
     for (const value of [SporeError, ModelError, ToolError, AgentError, TimeoutError,
-                         AccessDeniedError]) {
+                         MemoryError, DatabaseError, JsError, A2AError, ArtifactError,
+                         RecoveryError, AccessDeniedError]) {
         Object.defineProperty(globalThis, value.name, {value});
     }
     if (channel) Object.defineProperty(globalThis, "ChannelClosedError", {value: ChannelClosedError});
+    function subclass(name, Parent) {
+        class Concrete extends Parent {}
+        Object.defineProperty(Concrete, "name", {value: name});
+        return Concrete;
+    }
+    // Most contexts use only a few of the registered subclasses.
+    for (const [name, base] of Object.entries(classes)) {
+        const Parent = globalThis[base];
+        let constructor;
+        function get() {
+            if (!constructor) constructor = subclass(name, Parent);
+            return constructor;
+        }
+        Object.defineProperty(globalThis, name, {get});
+    }
 })

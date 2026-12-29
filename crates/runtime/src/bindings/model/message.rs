@@ -4,7 +4,7 @@ use boa_engine::{
     object::builtins::{JsArray, JsUint8Array},
     property::PropertyKey,
 };
-use llm::{Message, Part};
+use inference::llm::{Message, Part};
 
 fn invalid(message: &'static str) -> boa_engine::JsError {
     JsNativeError::typ().with_message(message).into()

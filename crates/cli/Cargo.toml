@@ -4,16 +4,8 @@ version = { workspace = true }
 edition = { workspace = true }
 publish = false
 
-[features]
-metrics-push = ["metrics-protobuf", "server/metrics-push"]
-default = ["metrics-protobuf"]
-metrics-protobuf = ["server/metrics-protobuf"]
-coarse-timer = ["server/coarse-timer"]
-process = ["server/process"]
-cuda = ["server/cuda"]
-
 [dependencies]
-server = { path = "../server", default-features = false }
-clap = { workspace = true }
-clap_complete = { workspace = true }
-anyhow = { workspace = true }
+thiserror.workspace = true
+server.workspace = true
+clap.workspace = true
+clap_complete.workspace = true

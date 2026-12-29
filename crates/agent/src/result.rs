@@ -26,7 +26,7 @@ pub enum Action {
     Finish(Value),
     Tools {
         content: Option<String>,
-        calls: Vec<llm::ToolCall>,
+        calls: Vec<inference::llm::ToolCall>,
     },
 }
 
@@ -40,7 +40,7 @@ impl Action {
             "tool_calls" => {
                 let message = &mut reply["message"];
                 let content = message["content"].as_str().map(str::to_owned);
-                let calls: Vec<llm::ToolCall> =
+                let calls: Vec<inference::llm::ToolCall> =
                     serde_json::from_value(message.get_mut("toolCalls")?.take()).ok()?;
                 (!calls.is_empty()).then_some(Self::Tools { content, calls })
             }

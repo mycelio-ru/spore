@@ -8,7 +8,7 @@ use boa_engine::{
     property::Attribute,
 };
 use boa_gc::{Finalize, Trace};
-use spore_http::websocket::{Message, Session, Upgrade};
+use http::websocket::{Message, Session, Upgrade};
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 use tokio::sync::{oneshot, watch};
 

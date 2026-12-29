@@ -1,31 +1,28 @@
 use super::*;
-use crate::{config::ConfigFile, error::SporeError};
 
 async fn worker(code: &str, extra: &str) -> Result<Executor> {
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("main.js"), code)?;
-    let config = toml::from_str::<ConfigFile>(&format!(
-        r#"
-        [[module]]
-        name = "worker"
-        entrypoint = "main.js"
-        [module.js]
-        capabilities = []
-        [module.js.limits]
-        execution_timeout = "1s"
-        max_pending_operations = 2
-        max_timers = 2
-        max_imports = 2
-        max_source_size = "1KB"
-        [[instance]]
-        id = "test"
-        module = "worker"
-        [instance.js.limits]
-        {extra}
-    "#
-    ))?
-    .resolve(dir.path())?;
-    let group = &config.groups["test"];
+    let mut config = crate::Settings::fixture(dir.path(), 0)?;
+    config.module(
+        "worker",
+        "main.js",
+        toml::from_str(
+            r#"
+capabilities=[]
+[limits]
+execution_timeout="1s"
+max_pending_operations=2
+max_timers=2
+max_imports=2
+max_source_size="1KB""#,
+        )?,
+    );
+    let group = config.group(
+        "test",
+        "worker",
+        toml::from_str(&format!("[limits]\n{extra}"))?,
+    )?;
     let mut ex = Executor::new(
         dir.path(),
         group,
@@ -61,8 +58,8 @@ async fn rejects_invalid_or_looser_limits() {
         "max_pending_operations=3",
         "max_timers=3",
         "max_imports=3",
-        "max_source_size=0",
-        "max_source_size=1001",
+        "max_source_size=1",
+        "max_source_size='1001B'",
         "max_source_size='1MB'",
         "max_source_size='18446744073709551615MB'",
         "max_source_size='0B'",
@@ -100,7 +97,7 @@ async fn overflow_and_timeout_end_the_execution() -> Result<()> {
         let error = tokio::time::timeout(Duration::from_secs(2), ex.run())
             .await?
             .unwrap_err();
-        let native = error.downcast_ref::<SporeError>().expect("native error");
+        let native = error.spore().expect("native error");
         assert_eq!(native.code, code, "{script}");
     }
     Ok(())
@@ -142,6 +139,7 @@ async fn imports_count_cache_misses_across_static_and_dynamic_loads() -> Result<
         env.load_source(source.as_bytes(), Some(&dir.path().join("entry.js")))?
             .run()
             .await
+            .map_err(anyhow::Error::from)
     };
     let source = r#"
         import {n} from "./a";
@@ -198,10 +196,7 @@ async fn timeout_releases_native_wait_and_rejects_late_result() -> Result<()> {
         )
         .unwrap();
     let error = ex.run().await.unwrap_err();
-    assert_eq!(
-        error.downcast_ref::<SporeError>().unwrap().code,
-        "JS_EXECUTION_TIMEOUT"
-    );
+    assert_eq!(error.spore().unwrap().code, "JS_EXECUTION_TIMEOUT");
     assert!(release.send(()).is_err());
     Ok(())
 }
@@ -209,12 +204,12 @@ async fn timeout_releases_native_wait_and_rejects_late_result() -> Result<()> {
 #[tokio::test]
 async fn source_limit_counts_bytes_and_stops_before_parsing() -> Result<()> {
     worker("//я", "max_source_size='4B'").await?;
-    for (source, extra) in [("//я", "max_source_size=3"), (&"x".repeat(1001)[..], "")] {
+    for (source, extra) in [("//я", "max_source_size='3B'"), (&"x".repeat(1001)[..], "")] {
         let err = worker(source, extra).await.err().unwrap();
         assert!(err.to_string().contains("max_source_size"), "{err:#}");
     }
     let mut input = std::io::Cursor::new(b"broken syntax followed by a long tail");
-    let options: crate::module::JsOptions = toml::from_str("[limits]\nmax_source_size=8")?;
+    let options: crate::module::JsOptions = toml::from_str("[limits]\nmax_source_size='8B'")?;
     let env = JsContextBuilder {
         registry: &Default::default(),
         limits: options.limits,
@@ -258,8 +253,9 @@ async fn source_budget_includes_cached_js_and_json_once() -> Result<()> {
         std::fs::write(dir.path().join(file), source)?;
     }
     let run = async |bytes: usize| {
-        let options: crate::module::JsOptions =
-            toml::from_str(&format!("[limits]\nmax_imports=2\nmax_source_size={bytes}"))?;
+        let options: crate::module::JsOptions = toml::from_str(&format!(
+            "[limits]\nmax_imports=2\nmax_source_size='{bytes}B'"
+        ))?;
         let env = JsContextBuilder {
             registry: &Default::default(),
             limits: options.limits,
@@ -272,6 +268,7 @@ async fn source_budget_includes_cached_js_and_json_once() -> Result<()> {
             .await?
             .run()
             .await
+            .map_err(anyhow::Error::from)
     };
     let total = entry.len() + js.len() + json.len();
     assert_eq!(run(total).await?, ExitReason::Completed);

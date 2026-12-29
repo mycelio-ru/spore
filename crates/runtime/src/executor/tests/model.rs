@@ -1,5 +1,5 @@
 use super::{Executor, script};
-use crate::{bindings, config::ConfigFile, models::load_models};
+use crate::{bindings, models::load_models};
 use anyhow::Result;
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, watch};
@@ -7,45 +7,37 @@ use tokio::sync::{Mutex, watch};
 // Use the real bindings and instance job executor with small, local ONNX models.
 fn instance(code: &str) -> Result<(Executor, Arc<Mutex<inference::Model>>, watch::Sender<bool>)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/project/inference");
-    let config = toml::from_str::<ConfigFile>(
-        r#"
-        [[model]]
-        id = "dynamic"
-        engine = "onnxruntime"
-        path = "model/dynamic.onnx"
-        [[model]]
-        id = "pairs"
-        engine = "onnxruntime"
-        path = "model/pairs.onnx"
-        [[module]]
-        name = "worker"
-        entrypoint = "check.js"
-        [[instance]]
-        id = "worker"
-        module = "worker"
-    "#,
-    )?
-    .resolve(&dir)?;
-    let registry = load_models(&config.models, &Default::default())?;
+    let models = ["dynamic", "pairs"]
+        .map(|id| {
+            (
+                id.into(),
+                crate::models::ModelConfig::OnnxRuntime {
+                    provider: inference::ModelProvider::Cpu,
+                    path: dir.join(format!("model/{id}.onnx")),
+                },
+            )
+        })
+        .into();
+    let registry = load_models(&models, &Default::default())?;
     let crate::models::LoadedModel::Onnx(session) = registry["dynamic"].as_ref() else {
         unreachable!()
     };
     let session = session.clone();
     let mut executor = script(code);
     let (stop, signal) = watch::channel(false);
-    let group = &config.groups["worker"];
+
     executor.env.ctx.insert_data(signal);
     bindings::register(
         &mut executor.env.ctx,
-        &group.vars,
+        &Default::default(),
         bindings::ChannelAccess {
-            id: group.new_instance().id,
+            id: crate::instance::InstanceId::next(),
             channels: Default::default(),
         },
         bindings::Resources {
             shared: bindings::Shared {
                 models: registry,
-                metrics: config.metrics.clone(),
+
                 ..Default::default()
             },
             ..Default::default()
@@ -99,7 +91,7 @@ async fn model_errors_and_named_outputs() -> Result<()> {
         }
     "#,
     )?;
-    task.run().await.map(|_| ())
+    task.run().await.map(|_| ()).map_err(Into::into)
 }
 
 #[tokio::test]
@@ -126,6 +118,7 @@ async fn concurrent_calls_wait_without_blocking_a_peer() -> Result<()> {
     tokio::time::timeout(Duration::from_secs(5), calls)
         .await?
         .map(|_| ())
+        .map_err(Into::into)
 }
 
 #[test]

@@ -1,15 +1,11 @@
 //! FFmpeg-backed media capture and recording.
+pub mod errors;
 pub mod grabber;
 mod process;
 pub mod recorder;
 pub use grabber::Grabber;
 pub use process::Interrupt;
+use process::ffmpeg;
 pub use recorder::Recorder;
 
-use ffmpeg_sidecar::command::FfmpegCommand;
-
-fn ffmpeg() -> FfmpegCommand {
-    let mut command = FfmpegCommand::new_with_path("ffmpeg");
-    command.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
-    command
-}
+pub use errors::{Error, Result};

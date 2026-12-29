@@ -8,7 +8,12 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+from serve_check import serve_check
+
 
 
 def record(report, filename, args, env):
@@ -98,12 +103,12 @@ def verify(example, report):
     prefix, gpu = config.split('id = "double_gpu"')
     profiled = gpu.replace("./model/double.onnx", "./model/double-profile.onnx", 1)
     (report / "profile.toml").write_text(prefix + 'id = "double_gpu"' + profiled)
-    status, log = record(report, "inference.log", [spore, "serve", "--config", "profile.toml"],
-                         dict(env, ORT_LOAD_CONFIG_FROM_MODEL="1"))
+    log = serve_check(spore, report, "profile.toml", 2, 90,
+                      env=dict(env, ORT_LOAD_CONFIG_FROM_MODEL="1"), log=report / "inference.log")
     expected = [f"{model}/{result}" for model in ("double_cpu", "double_gpu")
                 for result in ("dense: 2, 4, 6", "column: 6, -4, 1")]
-    if status or not all(line in log for line in expected):
-        raise ValueError(f"CPU/CUDA output check failed (exit {status}, see inference.log)")
+    if not all(line in log for line in expected):
+        raise ValueError("CPU/CUDA output check failed (see inference.log)")
     check_profile(report)
     if not invalid_ok:
         raise ValueError("Missing device diagnostic needs review (see invalid.log)")

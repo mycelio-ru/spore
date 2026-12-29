@@ -5,7 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-anyhow.workspace = true
-image = { path = "../image" }
-imageproc = { version = "0.27", default-features = false, features = ["text"] }
-ab_glyph = "0.2"
+thiserror.workspace = true
+image.workspace = true
+imageproc = { workspace = true, features = ["text"] }
+ab_glyph.workspace = true

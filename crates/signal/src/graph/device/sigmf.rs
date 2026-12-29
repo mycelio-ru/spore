@@ -1,5 +1,5 @@
+use crate::Result;
 use crate::{graph::BLOCK_FRAMES, processor::Stream};
-use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use signal_processor_abi::*;
 use std::{
@@ -79,58 +79,67 @@ pub(in crate::graph) struct Reader {
 
 impl Settings {
     pub fn new(dir: &Path, options: &toml::Table) -> Result<Self> {
-        let options: Options = options.clone().try_into().context("SigMF options")?;
+        let options: Options = options
+            .clone()
+            .try_into()
+            .map_err(|source| crate::Error::SigmfOptions(Box::new(source)))?;
         let path = dir.join(options.path);
-        ensure!(
-            path.extension().is_some_and(|s| s == "sigmf-meta"),
-            "expected a .sigmf-meta path"
-        );
-        let meta = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+        if !(path.extension().is_some_and(|s| s == "sigmf-meta")) {
+            return Err(crate::Error::MetaPath);
+        }
+        let meta = std::fs::read(&path).map_err(|source| {
+            crate::Error::SigmfFile(format!("read {}", path.display()), Box::new(source.into()))
+        })?;
         let Metadata {
             global,
             captures,
             annotations: _annotations,
-        } = serde_json::from_slice(&meta).with_context(|| format!("parse {}", path.display()))?;
-        ensure!(
-            global.version.split('.').next() == Some("1")
-                && global.extensions.iter().all(|e| e.optional),
-            "expected SigMF v1 core recording"
-        );
-        ensure!(
-            global.channels.unwrap_or(1) == 1 && global.rate > 0. && global.rate.is_finite(),
-            "expected one I/Q channel and a positive sample rate"
-        );
-        ensure!(
-            global.dataset.is_none()
-                && !global.metadata_only
-                && global.offset == 0
-                && global.trailing == 0,
-            "expected a contiguous .sigmf-data file with zero offset"
-        );
-        let [capture] = captures.as_slice() else {
-            bail!("expected one SigMF capture")
+        } = serde_json::from_slice(&meta).map_err(|source| {
+            crate::Error::SigmfFile(format!("parse {}", path.display()), Box::new(source.into()))
+        })?;
+        if !(global.version.split('.').next() == Some("1")
+            && global.extensions.iter().all(|e| e.optional))
+        {
+            return Err(crate::Error::Recording);
         };
-        ensure!(
-            capture.start == 0 && capture.header == 0 && capture.index == 0,
-            "expected a capture starting at zero without headers"
-        );
+        if !(global.channels.unwrap_or(1) == 1 && global.rate > 0. && global.rate.is_finite()) {
+            return Err(crate::Error::Channels);
+        }
+        if !(global.dataset.is_none()
+            && !global.metadata_only
+            && global.offset == 0
+            && global.trailing == 0)
+        {
+            return Err(crate::Error::Contiguous);
+        };
+        let [capture] = captures.as_slice() else {
+            return Err(crate::Error::CaptureCount);
+        };
+        if !(capture.start == 0 && capture.header == 0 && capture.index == 0) {
+            return Err(crate::Error::CaptureStart);
+        }
         let format = match global.format.as_str() {
             "ci8" => SPORE_FMT_CS8,
             "cu8" => SPORE_FMT_CU8,
-            other => bail!("unsupported SigMF datatype '{other}'"),
+            other => {
+                return Err(crate::Error::Datatype(format!(
+                    "unsupported SigMF datatype '{other}'"
+                )));
+            }
         };
         let (scale, zero_code, full_scale) = match (options.zero_code, options.full_scale) {
             (None, None) => (SPORE_SCALE_ANY, 0., 0.),
             (Some(z), Some(f)) if z.is_finite() && f.is_finite() && f > 0. => {
                 (SPORE_SCALE_EXACT, z, f)
             }
-            _ => bail!("SigMF zero_code and positive full_scale must be specified together"),
+            _ => return Err(crate::Error::Calibration),
         };
         let block_frames = options.block_frames.unwrap_or(BLOCK_FRAMES);
-        ensure!(
-            (1..=BLOCK_FRAMES).contains(&block_frames),
-            "SigMF block_frames must be in 1..={BLOCK_FRAMES}"
-        );
+        if !(1..=BLOCK_FRAMES).contains(&block_frames) {
+            return Err(crate::Error::BlockFrames(format!(
+                "SigMF block_frames must be in 1..={BLOCK_FRAMES}"
+            )));
+        }
         Ok(Self {
             data: path.with_extension("sigmf-data"),
             block_frames,
@@ -148,24 +157,31 @@ impl Settings {
     }
 
     pub(super) fn open(self, modes: &[SporeMode]) -> Result<Reader> {
-        ensure!(
-            modes.iter().any(|mode| mode.accepts(&self.mode)),
-            "incompatible SigMF capture mode"
-        );
+        if !modes.iter().any(|mode| mode.accepts(&self.mode)) {
+            return Err(crate::Error::CaptureMode);
+        }
         let path = &self.data;
         let context = || path.display().to_string();
-        ensure!(
-            std::fs::metadata(path).with_context(context)?.is_file(),
-            "expected a regular file: {}",
-            path.display()
-        );
-        let file = File::open(path).with_context(context)?;
-        let meta = file.metadata().with_context(context)?;
-        ensure!(
-            meta.is_file() && meta.len() % 2 == 0,
-            "expected complete I/Q pairs in {}",
-            path.display()
-        );
+        if !std::fs::metadata(path)
+            .map_err(|source| crate::Error::SigmfFile(context(), Box::new(source.into())))?
+            .is_file()
+        {
+            return Err(crate::Error::RegularFile(format!(
+                "expected a regular file: {}",
+                path.display()
+            )));
+        }
+        let file = File::open(path)
+            .map_err(|source| crate::Error::SigmfFile(context(), Box::new(source.into())))?;
+        let meta = file
+            .metadata()
+            .map_err(|source| crate::Error::SigmfFile(context(), Box::new(source.into())))?;
+        if !(meta.is_file() && meta.len() % 2 == 0) {
+            return Err(crate::Error::SamplePairs(format!(
+                "expected complete I/Q pairs in {}",
+                path.display()
+            )));
+        }
         Ok(Reader {
             settings: self,
             file,
@@ -191,7 +207,12 @@ impl Reader {
                 .read_exact(&mut bytes[..info.frames as usize * 2])?;
             Ok(())
         })
-        .with_context(|| format!("replay {}", self.settings.data.display()))?;
+        .map_err(|source| {
+            crate::Error::SigmfFile(
+                format!("replay {}", self.settings.data.display()),
+                Box::new(source),
+            )
+        })?;
         if frames == length {
             stream.close();
         }

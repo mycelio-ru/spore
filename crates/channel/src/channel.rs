@@ -1,5 +1,5 @@
 use crate::{
-    Pending, WaitError,
+    Pending, TrySendError, WaitError,
     metrics::{Direction, Metrics, Outcome},
 };
 use std::{
@@ -22,20 +22,6 @@ pub enum Operation<T> {
     Ready(T),
     Pending(Pending<T>),
     Closed,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum TrySendError<T> {
-    Full(T),
-    Closed(T),
-}
-
-impl<T> TrySendError<T> {
-    pub fn into_inner(self) -> T {
-        match self {
-            Self::Full(value) | Self::Closed(value) => value,
-        }
-    }
 }
 
 struct Waiter<Id, S> {
@@ -82,16 +68,9 @@ impl<Id: Eq, T> Closer<Id, T> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("only the designated closer can close this channel")]
 pub struct ManagedClose;
-
-impl std::fmt::Display for ManagedClose {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("only the designated closer can close this channel")
-    }
-}
-
-impl std::error::Error for ManagedClose {}
 
 struct Queue<Id, T> {
     closed: bool,

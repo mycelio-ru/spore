@@ -44,7 +44,7 @@ struct Request {
     value_only: bool,
 }
 impl Request {
-    async fn send(self, db: MeasuredClient<'_>, api: Api<'_, Any>) -> anyhow::Result<Value> {
+    async fn send(self, db: MeasuredClient<'_>, api: Api<'_, Any>) -> crate::Result<Value> {
         let mut op = api.prefix(self.prefix).invoke(self.method, self.path);
         for (k, v) in self.headers {
             op = op.header(k, String::from_value(v)?);

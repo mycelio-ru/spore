@@ -5,10 +5,11 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-anyhow.workspace = true
-tempfile = "3"
-image = { path = "../image" }
-ffmpeg-sidecar = { version = "2", default-features = false }
+thiserror.workspace = true
+tempfile.workspace = true
+image.workspace = true
+ffmpeg-sidecar.workspace = true
 
 [dev-dependencies]
+anyhow.workspace = true
 serde_json.workspace = true

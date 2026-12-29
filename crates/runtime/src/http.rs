@@ -1,70 +1,19 @@
+use crate::Result;
 use crate::{
     Runtime,
     bindings::{self, ChannelAccess, Resources},
-    config::http::{A2aRoute, Clients},
     executor::Executor,
     instance::InstanceId,
     module::Module,
 };
-use anyhow::{Context, Result};
-use spore_http::http::{HeaderMap, Method, Response, StatusCode, Uri, header};
+pub use http::application::HttpRequest;
+use http::http::{HeaderMap, Method, Response, StatusCode, header};
+pub(crate) use http::service_url;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 use tokio::sync::{mpsc, oneshot, watch};
-use url::Url;
+pub type ReplyBody = http::application::ReplyBody<ReplyStream>;
 
-pub(crate) fn service_url(raw: &str) -> Option<Url> {
-    let url = spore_http::absolute_http_url(raw).ok()?;
-    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
-        return None;
-    }
-    let local = match url.host()? {
-        url::Host::Ipv4(ip) => ip.is_loopback(),
-        url::Host::Ipv6(ip) => ip.is_loopback(),
-        url::Host::Domain(name) => name == "localhost",
-    };
-    (url.scheme() == "https" || local).then_some(url)
-}
-
-pub struct HttpRequest {
-    pub method: Method,
-    pub uri: Uri,
-    pub headers: HeaderMap,
-    pub body: Vec<u8>,
-    pub upgrade: Option<spore_http::websocket::Upgrade>,
-    pub params: Vec<(String, String)>,
-}
-
-pub enum ReplyBody {
-    Bytes(Vec<u8>),
-    Stream(ReplyStream),
-    File(Arc<volume::Volume>, String),
-}
-
-pub struct ReplyStream {
-    pub(crate) rx: mpsc::Receiver<Vec<u8>>,
-    pub(crate) caller: crate::access::Access,
-    pub(crate) agent: String,
-}
-
-impl ReplyStream {
-    pub async fn recv(&mut self) -> Option<Vec<u8>> {
-        let frame = self.rx.recv().await?;
-        // A frame may have been queued before the producer observed revocation.
-        self.caller
-            .permitted("agent", &self.agent, "view")
-            .then_some(frame)
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct BadInput;
-impl std::fmt::Display for BadInput {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("invalid request body")
-    }
-}
-impl std::error::Error for BadInput {}
-
+pub use agent::registry::a2a::ReplyStream;
 pub(crate) type Reply = Result<Response<ReplyBody>, StatusCode>;
 
 pub struct HttpHandler {
@@ -108,6 +57,49 @@ pub(crate) struct Invocation {
 
 #[derive(Clone)]
 pub struct Dispatcher(mpsc::Sender<Invocation>);
+
+impl http::application::Dispatch for Dispatcher {
+    type Module = Module;
+    type Clients = Clients;
+    type Mcp = McpRoute;
+    type Publication = Publication;
+    type Handler = HttpHandler;
+    type Stream = ReplyStream;
+
+    fn serves_artifacts(publication: &Self::Publication) -> bool {
+        publication.serves_artifacts()
+    }
+
+    fn authorize(
+        name: &str,
+        clients: Option<&Clients>,
+        headers: &mut HeaderMap,
+    ) -> Option<HttpHandler> {
+        HttpHandler::authorize(name, clients, headers)
+    }
+
+    async fn call_route(
+        &self,
+        server: &HttpServer,
+        handler: Option<HttpHandler>,
+        request: HttpRequest,
+    ) -> Reply {
+        if let Some(handler) = handler {
+            let module = server
+                .module
+                .as_ref()
+                .expect("resolved HTTP module")
+                .clone();
+            self.call_handler(module, handler, request).await
+        } else {
+            self.call_publication(server.id.clone(), request).await
+        }
+    }
+
+    async fn next_frame(stream: &mut ReplyStream) -> Option<Vec<u8>> {
+        stream.recv().await
+    }
+}
 
 struct Cancel(Option<watch::Sender<bool>>);
 impl Drop for Cancel {
@@ -216,7 +208,12 @@ impl Runtime {
                     .await
             }
             .await
-            .with_context(|| format!("http-server '{}' module '{}'", server.id, module.name))?;
+            .map_err(|source| {
+                crate::Error::HttpModule(
+                    format!("http-server '{}' module '{}'", server.id, module.name),
+                    Box::new(source),
+                )
+            })?;
         }
         Ok(())
     }
@@ -354,7 +351,7 @@ impl Runtime {
         let reply_value = match result {
             Ok(Some(response)) => Ok(response),
             Ok(None) => return,
-            Err(e) if e.is::<BadInput>() => Err(StatusCode::BAD_REQUEST),
+            Err(crate::Error::BadInput) => Err(StatusCode::BAD_REQUEST),
             Err(error) => {
                 tracing::error!(module=%module.name, %handler, %error, "HTTP handler failed");
                 Err(StatusCode::INTERNAL_SERVER_ERROR)
@@ -363,5 +360,35 @@ impl Runtime {
         if let Some(reply) = reply.borrow_mut().take() {
             let _ = reply.send(reply_value);
         }
+    }
+}
+
+use crate::access::Access;
+pub type HttpServer = http::application::HttpServer<Dispatcher>;
+pub type PathRoutes = http::application::PathRoutes<Dispatcher>;
+pub type Endpoint = http::application::Endpoint<Clients>;
+pub type WebSocket = http::application::WebSocket<Clients>;
+use subtle::ConstantTimeEq;
+pub type A2aRoute = http::application::A2aRoute<Publication>;
+pub type Publication = ::agent::registry::a2a::Publication<Clients>;
+pub struct McpRoute {
+    pub tools: Arc<std::collections::BTreeSet<String>>,
+    pub clients: Clients,
+}
+
+pub struct Clients(Vec<(String, Access)>);
+impl Clients {
+    pub fn new(clients: Vec<(String, Access)>) -> Self {
+        Self(clients)
+    }
+    pub(crate) fn authenticate(&self, headers: &HeaderMap) -> Option<&Access> {
+        let mut values = headers.get_all("authorization").iter();
+        let (scheme, token) = values.next()?.to_str().ok()?.split_once(' ')?;
+        if values.next().is_some() || !scheme.eq_ignore_ascii_case("bearer") {
+            return None;
+        }
+        self.0.iter().find_map(|(secret, access)| {
+            bool::from(secret.as_bytes().ct_eq(token.as_bytes())).then_some(access)
+        })
     }
 }

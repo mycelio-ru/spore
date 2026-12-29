@@ -14,7 +14,7 @@ cargo run -p spore -- --config examples/project/agent/config.toml serve
 Проверка с тестовым HTTP-сервером без загрузки модели
 
 ```sh
-cargo test -p runtime --test chat standalone_agent_finishes_without_configured_agents
+cargo test -p server --test chat standalone_agent_finishes_without_configured_agents
 ```
 
 ## Общая память после перезапуска

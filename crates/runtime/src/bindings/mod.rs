@@ -50,6 +50,7 @@ pub(crate) struct Resources {
 #[derive(Clone)]
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct Shared {
+    pub handlers: std::sync::Arc<crate::executor::hooks::Handlers>,
     #[cfg(all(test, target_os = "linux"))]
     pub probe: Option<crate::pool::benchmark::Probe>,
     pub signals: std::sync::Arc<crate::signal_graph::Signals>,
@@ -57,7 +58,7 @@ pub(crate) struct Shared {
     pub http_clients: http_client::Clients,
     pub models: ModelRegistry,
     pub memories: Option<std::sync::Arc<crate::memory::Registry>>,
-    pub databases: crate::databases::Databases,
+    pub databases: ::agent::databases::Databases,
     pub metrics: std::sync::Arc<crate::metrics::MetricCatalog>,
 }
 
@@ -86,6 +87,7 @@ pub(crate) fn register(
         shared,
     } = resources;
     let Shared {
+        handlers: _,
         #[cfg(all(test, target_os = "linux"))]
         probe,
         signals,

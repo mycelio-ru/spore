@@ -62,13 +62,19 @@ def publisher(url, width):
                     "-tune", "zerolatency", "-g", "15", "-f", "rtsp", "-rtsp_transport", "tcp", url])
 
 
-def wait_for_log(child, log, text):
-    end = time.monotonic() + 15
+def wait_for_log(child, log, text, timeout=15):
+    end = time.monotonic() + timeout
     while time.monotonic() < end and child.poll() is None:
         if text in log.read_text():
             return
         time.sleep(0.05)
     raise RuntimeError(log.read_text())
+
+
+def finish(child, log, timeout, expected="Instance completed"):
+    wait_for_log(child, log, "Runtime idle", timeout)
+    child.send_signal(signal.SIGINT)
+    assert child.wait(timeout=2) == 0 and expected in log.read_text(), log.read_text()
 
 
 def recovery():
@@ -87,7 +93,7 @@ await g.close();
         time.sleep(1)
         start = time.monotonic()
         with publisher(url, 128):
-            assert child.wait(timeout=20) == 0, log.read_text()
+            finish(child, log, 20)
         print(f"new frames after republish: {time.monotonic()-start:.2f}s", flush=True)
 
 
@@ -121,12 +127,14 @@ def failures():
                              ("415 Unsupported Media Type", "format")]:
         with listener() as (sock, url), instance(url, ONE) as (child, log):
             respond(sock, status)
-            assert child.wait(timeout=4) != 0 and expected in log.read_text(), log.read_text()
+            finish(child, log, 4, expected)
     with listener() as (sock, url), instance(url, ONE) as (child, log):
         # Never answer the handshake. A fresh TCP connection marks each attempt.
         start = time.monotonic()
         attempts = 0
         while child.poll() is None and time.monotonic()-start < 30:
+            if "Runtime idle" in log.read_text():
+                break
             if select.select([sock], [], [], 0.1)[0]:
                 conn, _ = sock.accept()
                 with conn:
@@ -135,7 +143,7 @@ def failures():
                         pass
                 attempts += 1
         elapsed = time.monotonic()-start
-        assert child.wait(timeout=2) != 0 and "budget exhausted" in log.read_text(), log.read_text()
+        finish(child, log, 2, "budget exhausted")
         assert 24 <= elapsed <= 28 and attempts >= 3, (elapsed, attempts)
         print(f"stalled source: {attempts} attempts in {elapsed:.2f}s", flush=True)
 
@@ -153,7 +161,7 @@ console.log("close during read (ms)", Date.now() - start);
         with conn:
             conn.settimeout(3)
             assert conn.recv(4096)
-            assert child.wait(timeout=3) == 0, log.read_text()
+            finish(child, log, 3)
         print(next(line for line in log.read_text().splitlines() if "close during read" in line), flush=True)
     with listener() as (sock, url), instance(url, ONE) as (child, log):
         respond(sock, "404 Not Found")
@@ -187,7 +195,7 @@ for (;;) await r.record(frame);
                 start = time.monotonic()
                 receiver.kill()
                 receiver.wait()
-                assert child.wait(timeout=8) != 0 and "FFmpeg" in log.read_text(), log.read_text()
+                finish(child, log, 8, "FFmpeg")
                 print(f"publisher error after receiver loss: {time.monotonic()-start:.2f}s", flush=True)
 
 

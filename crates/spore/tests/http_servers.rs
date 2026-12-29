@@ -88,7 +88,7 @@ async fn listeners_serve_until_sigint_with_or_without_background_instances() {
         }
         config.push_str("[[volume]]\nid='ui'\npath='.'\nread_only=true\n");
         config.push_str(&declaration("first", first));
-        config.push_str("module='app'\n[[http-server.endpoint]]\nmethod='GET'\npath='/item/{id}'\nhandler='read'\nmax_request_bytes=2\ntimeout_ms=200\n[[http-server.websocket]]\npath='/item/{name}'\nhandler='ws'\n");
+        config.push_str("module='app'\n[[http-server.endpoint]]\nmethod='GET'\npath='/item/{id}'\nhandler='read'\nmax_request_size='2B'\ntimeout='200ms'\n[[http-server.websocket]]\npath='/item/{name}'\nhandler='ws'\n");
         config.push_str(&declaration("second", second));
         config.push_str("[[http-server.openapi]]\nenabled=true\npath='/docs/'\nformat=['json']\n");
         config.push_str("[[http-server.static]]\npath='/ui/'\nvolume='ui'\n");
@@ -226,14 +226,10 @@ async fn second_bind_failure_releases_app_and_metrics_ports_and_skips_instances(
     assert!(!String::from_utf8_lossy(&out.stdout).contains("ran background instance"));
     TcpListener::bind(first).await.unwrap();
     TcpListener::bind(metrics).await.unwrap();
-    let out = timeout(
-        WAIT,
-        spawn(dir.path(), "[[http-client]]\nid='only'").wait_with_output(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(out.status.success());
+    let mut child = spawn(dir.path(), "[[http-client]]\nid='only'");
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    line(&mut lines, "Runtime idle").await;
+    stop(child).await;
 }
 
 async fn line(lines: &mut tokio::io::Lines<impl tokio::io::AsyncBufRead + Unpin>, marker: &str) {
@@ -305,14 +301,14 @@ async fn calls_isolated_js_handlers_and_cancels_pending_work() {
         ("GET", "/inspect", "inspect", 2000),
     ] {
         config += &format!(
-            "[[http-server.endpoint]]\nmethod='{method}'\npath='{path}'\nhandler='{handler}'\ntimeout_ms={ms}\n"
+            "[[http-server.endpoint]]\nmethod='{method}'\npath='{path}'\nhandler='{handler}'\ntimeout='{ms}ms'\n"
         );
     }
     drop((a, m));
     let mut child = spawn(dir.path(), &config);
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     line(&mut lines, "Serving application HTTP").await;
-    let client = spore_http::client(WAIT).unwrap();
+    let client = http::client(WAIT).unwrap();
     let base = format!("http://{addr}");
     let query = "tag=a&tag=&tag=b";
     let echo = |label: &str, body: &'static str| {

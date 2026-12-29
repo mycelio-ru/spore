@@ -12,7 +12,7 @@ pub(in crate::bindings) fn request(
     let tx = ctx.get_data::<Client>().expect("worker registry").clone();
     fiber::wait(ctx, Request::send(&tx, owner.into(), command))
         .map_err(|_| JsNativeError::error().with_message("registry request interrupted"))?
-        .map_err(|error| error.into_js(ctx))
+        .map_err(|error| crate::errors::SporeError::from(error).into_js(ctx))
 }
 
 // Only a genuinely pending operation yields the JS turn to the agent scheduler.
@@ -20,7 +20,7 @@ pub(in crate::bindings) fn operation(
     ctx: &std::cell::RefCell<&mut Context>,
     owner: String,
     command: Command,
-) -> impl Future<Output = Result<Reply, crate::error::SporeError>> + use<> {
+) -> impl Future<Output = Result<Reply, crate::errors::SporeError>> + use<> {
     start(&ctx.borrow(), owner, command)
 }
 
@@ -28,11 +28,14 @@ fn start(
     ctx: &Context,
     owner: String,
     command: Command,
-) -> impl Future<Output = Result<Reply, crate::error::SporeError>> + use<> {
+) -> impl Future<Output = Result<Reply, crate::errors::SporeError>> + use<> {
     let tx = ctx.get_data::<Client>().unwrap().clone();
     let (ack, started) = tokio::sync::oneshot::channel();
-    let mut result =
-        Box::pin(async move { Request::dispatch(&tx, owner, command, Some(ack)).await });
+    let mut result = Box::pin(async move {
+        Request::dispatch(&tx, owner, command, Some(ack))
+            .await
+            .map_err(crate::errors::SporeError::from)
+    });
     let ready = fiber::wait(ctx, async {
         tokio::select! {
             biased;
@@ -44,7 +47,7 @@ fn start(
         match ready {
             Ok(Some(answer)) => answer,
             Ok(None) => result.await,
-            Err(_) => Err(crate::error::SporeError::new(
+            Err(_) => Err(crate::errors::SporeError::new(
                 "AgentError",
                 "AGENT_DISPOSED",
                 "agent",
@@ -178,7 +181,9 @@ pub(super) fn field(
     match request(ctx, owner, Command::Field(id, name))? {
         Reply::Field(Some(data)) if name == "metadata" => JsValue::from_json(&data, ctx),
         Reply::Field(data) => field_value(data.as_ref(), ctx),
-        Reply::TaskError(error) => Ok(error.object(ctx, [])?.into()),
+        Reply::TaskError(error) => Ok(crate::errors::SporeError::from(error)
+            .object(ctx, [])?
+            .into()),
         _ => unreachable!(),
     }
 }

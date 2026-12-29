@@ -3,7 +3,12 @@ import argparse
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+from serve_check import serve_check
+
 
 EXAMPLE = Path(__file__).resolve().parent
 WIDTH, HEIGHT, COUNT = 64, 48, 24
@@ -37,7 +42,7 @@ def check(binary, directory, typed):
     ffmpeg(directory, "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size",
            f"{WIDTH}x{HEIGHT}", "-framerate", "25", "-i", "pipe:0",
            "-c:v", "ffv1", "input.mkv", data=frames)
-    subprocess.run([binary, "serve", "--config", "file.toml"], cwd=directory, check=True, timeout=30)
+    print(serve_check(binary, directory, "file.toml", 2, 30), end="")
     reference = decode(directory, "input.mkv")
     output = decode(directory, "output.mkv")
     if len(output) != len(reference) or len(output) != FRAME_BYTES * COUNT:

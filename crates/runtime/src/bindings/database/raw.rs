@@ -38,7 +38,7 @@ impl Class for Raw {
         Err(invalid("use db.selectRaw()"))
     }
 }
-async fn stats(scope: &Scope, query: Query<'_, Any>) -> anyhow::Result<Value> {
+async fn stats(scope: &Scope, query: Query<'_, Any>) -> crate::Result<Value> {
     let request = scope.metrics.start("queryStats");
     let mut response = match scope.db.request(query.with_stats()).await {
         Ok(r) => r,
@@ -48,7 +48,9 @@ async fn stats(scope: &Scope, query: Query<'_, Any>) -> anyhow::Result<Value> {
     let mut results = Array::with_capacity(response.num_statements());
     for i in 0..response.num_statements() {
         let Some((stats, value)) = response.take::<Value>(i) else {
-            return request.finish(Err(anyhow::anyhow!("missing statement {i}")));
+            return request.finish(Err(crate::Error::MissingStatement(format!(
+                "missing statement {i}"
+            ))));
         };
         scope.metrics.statement(stats.execution_time);
         failed |= value.is_err();

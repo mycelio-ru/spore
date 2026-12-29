@@ -12,7 +12,7 @@ use boa_engine::{
     property::PropertyKey,
 };
 use channel::{Buffer, Channel, Operation};
-use llm::ChatError;
+use inference::llm::ChatError;
 use serde_json::{Value, json};
 use std::{cell::RefCell, sync::Arc};
 
@@ -141,9 +141,9 @@ impl Output {
 
     pub async fn run(
         &self,
-        model: &llm::Model,
-        client: &spore_http::NamedClient,
-        messages: Vec<llm::Message>,
+        model: &inference::llm::Model,
+        client: &http::NamedClient,
+        messages: Vec<inference::llm::Message>,
         options: Value,
         stream: bool,
         ctx: &RefCell<&mut Context>,

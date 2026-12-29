@@ -23,16 +23,16 @@ pub struct Event {
 }
 
 impl Event {
-    pub fn input(message: &llm::Message, meta: Metadata) -> Self {
+    pub fn input(message: &inference::llm::Message, meta: Metadata) -> Self {
         let mut attachments = Vec::new();
         let content = match message {
-            llm::Message::Text { content, .. } => json!(content),
-            llm::Message::UserParts(parts) => Value::Array(
+            inference::llm::Message::Text { content, .. } => json!(content),
+            inference::llm::Message::UserParts(parts) => Value::Array(
                 parts
                     .iter()
                     .map(|part| match part {
-                        llm::Part::Text(text) => json!({"type":"text","text":text}),
-                        llm::Part::Media {
+                        inference::llm::Part::Text(text) => json!({"type":"text","text":text}),
+                        inference::llm::Part::Media {
                             kind,
                             mime_type,
                             data,

@@ -144,7 +144,7 @@ fn change(entries: Entries, change: RelationChange, ctx: &mut Context) -> JsResu
                 db.relate(&entries.0, &policy, revision, change).await
             };
             let mut ctx = ctx.borrow_mut();
-            match result.map_err(|e| e.into_js(&mut ctx))? {
+            match result.map_err(|e| errors::into_js(e, &mut ctx))? {
                 Some(id) => handle(entries, id, &mut ctx),
                 None => Ok(JsValue::undefined()),
             }

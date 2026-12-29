@@ -5,6 +5,7 @@ mod channels;
 mod load;
 
 use self::load::{Load, Ticket};
+use crate::Result;
 use crate::{
     Runtime,
     agents::{
@@ -12,14 +13,13 @@ use crate::{
         requests::{Client, Queue},
     },
     bindings::{ChannelAccess, Registry, Resources, Shared},
-    config::ModelConfig,
     execution::ExecutionContext,
     executor::{Executor, JsContextRegistry},
     instance::{InstanceGroup, InstanceId},
+    models::LoadedModel,
     module::{Capability, JsOptions, Module},
     scheduler::ExitReason,
 };
-use anyhow::{Context, Result};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use std::{
     cell::{Cell, RefCell},
@@ -63,7 +63,7 @@ struct Launch {
 struct AgentClient {
     client: Client,
     agents: Arc<std::collections::BTreeMap<String, Arc<Agent>>>,
-    tools: Arc<crate::tools::Registry>,
+    tools: Arc<agent::tools::Registry>,
 }
 
 struct Worker {
@@ -80,18 +80,10 @@ impl Worker {
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct WorkerLost(usize);
-
-impl std::fmt::Display for WorkerLost {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "JS worker {} lost", self.0)
-    }
-}
-
 pub(crate) struct Pool {
     channels: Registry,
     tools: crate::tools::Instances,
+    client: Option<AgentClient>,
     workers: Vec<Worker>,
     threads: Vec<thread::JoinHandle<()>>,
     routes: RefCell<HashMap<InstanceId, usize>>,
@@ -106,30 +98,24 @@ impl Pool {
         let config = &runtime.config;
         // A chat model also enables Agent.builder() without configured agents.
         let has_agents = !config.agents.is_empty()
-            || config
+            || resources
+                .shared
                 .models
                 .values()
-                .any(|m| matches!(m, ModelConfig::OpenAiChat(_)));
+                .any(|m| matches!(m.as_ref(), LoadedModel::Chat { .. }));
         // Hooks, module tools and HTTP handlers may be the only users of the registry.
         let local = has_agents && resources.agents.system_database.is_some();
-        let mut needs_registry = local;
-        let mut capacity = 0usize;
-        for group in config.groups.values() {
-            needs_registry |= has_agents && group.js.enabled(Capability::Agent);
-            capacity = capacity.saturating_add(group.scale.max);
-        }
-        let count = if capacity == 0 {
-            0
-        } else {
-            config.instance_threads.map_or_else(
-                || {
-                    thread::available_parallelism()
-                        .map_or(1, |n| n.get())
-                        .min(capacity)
-                },
-                |n| n.get() as usize,
-            )
-        };
+        // A registered module can acquire its first group after startup.
+        let needs_registry = local
+            || (has_agents
+                && config
+                    .modules
+                    .values()
+                    .any(|m| m.js.enabled(Capability::Agent)));
+        let capacity = config
+            .groups
+            .values()
+            .fold(0usize, |n, group| n.saturating_add(group.scale.max));
         let (client, queue) = if needs_registry {
             let (client, queue) = Queue::new(&resources.agents);
             if local {
@@ -137,7 +123,7 @@ impl Pool {
                     .agents
                     .local_client
                     .set(client.clone())
-                    .map_err(|_| anyhow::anyhow!("agent registry already started"))?;
+                    .map_err(|_| crate::Error::RegistryStarted)?;
             }
             (
                 Some(AgentClient {
@@ -153,17 +139,45 @@ impl Pool {
         let mut pool = Self {
             channels: runtime.published_channels.clone(),
             tools: runtime.tool_instances.clone(),
+            client,
             workers: Vec::new(),
             threads: Vec::new(),
             routes: RefCell::default(),
             next: Cell::new(0),
+        };
+        pool.start_workers(runtime, resources, capacity)?;
+        Ok((pool, queue))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.workers.is_empty()
+    }
+
+    pub fn start_workers(
+        &mut self,
+        runtime: &Runtime,
+        resources: &Resources,
+        capacity: usize,
+    ) -> Result<()> {
+        let config = &runtime.config;
+        let count = if capacity == 0 {
+            0
+        } else {
+            config.instance_threads.map_or_else(
+                || {
+                    thread::available_parallelism()
+                        .map_or(1, |n| n.get())
+                        .min(capacity)
+                },
+                |n| n.get() as usize,
+            )
         };
         for index in 0..count {
             let (tx, rx) = mpsc::channel(64);
             let (ready, started) = std::sync::mpsc::sync_channel(1);
             let root = config.module_dir.clone();
             let shared = resources.shared.clone();
-            let client = client.clone();
+            let client = self.client.clone();
             let handle = tokio::runtime::Handle::current();
             let worker = thread::Builder::new()
                 .name(format!("spore-js-{index}"))
@@ -174,21 +188,28 @@ impl Pool {
                         collect_when_idle(serve(root, shared, contexts, client, rx)).await;
                     });
                 })
-                .with_context(|| format!("start JS worker {index}"))?;
-            pool.threads.push(worker);
-            pool.workers.push(Worker::new(tx));
-            started.recv().context("JS worker exited during startup")?;
+                .map_err(|source| {
+                    crate::Error::WorkerStart(format!("start JS worker {index}"), Box::new(source))
+                })?;
+            self.threads.push(worker);
+            self.workers.push(Worker::new(tx));
+            started
+                .recv()
+                .map_err(|source| crate::Error::WorkerStartup(Box::new(source)))?;
         }
-        Ok((pool, queue))
+        Ok(())
     }
 
-    pub fn closed_workers(&self) -> impl futures_util::Stream<Item = WorkerLost> + Unpin + '_ {
+    pub fn closed_workers(&self) -> impl futures_util::Stream<Item = usize> + Unpin + use<> {
         self.workers
             .iter()
             .enumerate()
-            .map(|(index, worker)| async move {
-                worker.queue.closed().await;
-                WorkerLost(index)
+            .map(|(index, worker)| {
+                let queue = worker.queue.clone();
+                async move {
+                    queue.closed().await;
+                    index
+                }
             })
             .collect::<FuturesUnordered<_>>()
     }
@@ -218,7 +239,11 @@ impl Pool {
             return Ok(ExitReason::Stopped);
         }
         let (index, ticket) = match self.routes.borrow_mut().entry(id) {
-            Entry::Occupied(_) => anyhow::bail!("instance {id:?} already assigned"),
+            Entry::Occupied(_) => {
+                return Err(crate::Error::WorkerAssigned(format!(
+                    "instance {id:?} already assigned"
+                )));
+            }
             Entry::Vacant(slot) => {
                 let (index, ticket) = self.place(Instant::now());
                 slot.insert(index);
@@ -236,7 +261,7 @@ impl Pool {
             () = crate::executor::stopped(Some(stop.clone())) => return Ok(ExitReason::Stopped),
             slot = execution.run(worker.queue.reserve()) => match slot {
                 Err(_) => return Ok(ExitReason::Stopped),
-                Ok(slot) => slot.context(WorkerLost(index))?,
+                Ok(slot) => slot.map_err(|_| crate::Error::WorkerLost(index))?,
             },
         };
         let (reply, mut result) = oneshot::channel();
@@ -289,7 +314,7 @@ impl Pool {
         } else {
             result.await
         };
-        outcome.context(WorkerLost(index))?
+        outcome.map_err(|_| crate::Error::WorkerLost(index))?
     }
 
     pub fn join(&mut self) -> Result<()> {
@@ -298,7 +323,7 @@ impl Pool {
         for (index, thread) in self.threads.drain(..).enumerate() {
             if thread.join().is_err() {
                 tracing::error!(index, "JS worker panicked");
-                result = Err(anyhow::Error::msg(WorkerLost(index)));
+                result = Err(crate::Error::WorkerLost(index));
             }
         }
         result
@@ -429,28 +454,45 @@ async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ConfigFile;
+    use crate::tools::{Builder, Target};
+    use anyhow::Result;
     use std::time::Duration;
 
-    const PROJECT: &str = r#"
-        [[module]]
-        name = "worker"
-        entrypoint = "worker.js"
-        [[instance]]
-        id = "workers"
-        module = "worker"
-        [[instance.scheduler]]
-        min = 70
-        max = 70
-        [[channel]]
-        id = "ready"
-        capacity = 0
-        publish = true
-        [[channel]]
-        id = "wait"
-        capacity = 0
-        publish = true
-    "#;
+    fn project(dir: &std::path::Path, threads: usize) -> Result<crate::Settings> {
+        let mut config = crate::Settings::fixture(dir, threads)?;
+        config.module("worker", "worker.js", Default::default());
+        config.group("workers", "worker", Default::default())?.scale =
+            crate::instance::Scale { min: 70, max: 70 };
+        config.channel("ready", 0);
+        config.channel("wait", 0);
+        Ok(config)
+    }
+
+    fn tool(
+        config: &mut crate::Settings,
+        id: &str,
+        handler: &str,
+        target: Target,
+        timeout: Duration,
+    ) -> Result<()> {
+        let schema = serde_json::from_str(include_str!("../tests/fixtures/schemas/object.json"))?;
+        let tool = Builder {
+            target,
+            handler: handler.into(),
+            input: Some(agent::tools::Input::new(id, schema, None)?),
+            context: Default::default(),
+            annotations: Default::default(),
+            require_approval: false,
+            hooks: Default::default(),
+            timeout,
+            max_concurrent: 4,
+        }
+        .build(id)?;
+        Arc::get_mut(&mut config.tools)
+            .unwrap()
+            .insert(id.into(), Arc::new(tool));
+        Ok(())
+    }
 
     #[test]
     fn queued_source_io_releases_worker_and_observes_cancellation() -> Result<()> {
@@ -461,7 +503,7 @@ mod tests {
             .block_on(async {
                 let dir = tempfile::tempdir()?;
                 std::fs::write(dir.path().join("dep.js"), "")?;
-                let config = toml::from_str::<ConfigFile>(PROJECT)?.resolve(dir.path())?;
+                let config = project(dir.path(), 0)?;
                 let group = &config.groups["workers"];
                 let shared = Shared::default();
                 let contexts = JsContextRegistry::default();
@@ -528,12 +570,13 @@ mod tests {
             })
     }
 
-    fn single_slot(config: &crate::config::Config) -> (Pool, mpsc::Receiver<(Ticket, Launch)>) {
+    fn single_slot(config: &crate::Settings) -> (Pool, mpsc::Receiver<(Ticket, Launch)>) {
         // Hold the only queue slot without relying on OS thread scheduling.
         let (tx, rx) = mpsc::channel(1);
         let pool = Pool {
             tools: crate::tools::Instances::new(&config.tools),
             channels: Default::default(),
+            client: None,
             workers: vec![Worker::new(tx)],
             threads: vec![],
             routes: RefCell::default(),
@@ -545,7 +588,7 @@ mod tests {
     #[tokio::test]
     async fn losing_worker_releases_running_queued_and_waiting_assignments() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let config = toml::from_str::<ConfigFile>(PROJECT)?.resolve(dir.path())?;
+        let config = project(dir.path(), 0)?;
         let (mut pool, mut rx) = single_slot(&config);
         let (_shutdown, stop) = watch::channel(false);
         let start = || async {
@@ -575,8 +618,7 @@ mod tests {
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(1), closed.next())
                 .await?
-                .unwrap()
-                .0,
+                .unwrap(),
             0
         );
         drop(closed);
@@ -584,7 +626,7 @@ mod tests {
             let error = tokio::time::timeout(Duration::from_secs(1), work)
                 .await?
                 .unwrap_err();
-            assert!(error.is::<WorkerLost>());
+            assert!(error.worker_lost());
         }
         assert!(pool.routes.borrow().is_empty());
         assert_eq!(
@@ -592,14 +634,14 @@ mod tests {
             0
         );
         pool.threads.push(thread);
-        assert!(pool.join().unwrap_err().is::<WorkerLost>());
+        assert!(pool.join().unwrap_err().worker_lost());
         Ok(())
     }
 
     #[tokio::test]
     async fn cancellation_before_during_and_after_queue_admission() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let config = toml::from_str::<ConfigFile>(PROJECT)?.resolve(dir.path())?;
+        let config = project(dir.path(), 0)?;
         let group = &config.groups["workers"];
         let (pool, mut rx) = single_slot(&config);
 
@@ -697,10 +739,7 @@ mod tests {
     #[tokio::test]
     async fn placement_counts_bursts_and_wakes_but_not_sleepers() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let config =
-            toml::from_str::<ConfigFile>(&format!("[runtime]\ninstance_threads=2\n{PROJECT}"))?
-                .resolve(dir.path())?;
-        let runtime = Runtime::new(config);
+        let runtime = Runtime::new(project(dir.path(), 2)?);
         let (pool, _) = Pool::start(&runtime, &Resources::default())?;
         let now = Instant::now();
         let cold: Vec<_> = (0..70).map(|_| pool.place(now)).collect();
@@ -762,24 +801,23 @@ mod tests {
             }
         "#,
         )?;
-        let project = format!(
-            r#"
-            [runtime]
-            instance_threads=1
-            {}
-            [[module]]
-            name="handler"
-            entrypoint="tool.js"
-            [[tool]]
-            id="hold"
-            module="handler"
-            handler="hold"
-            capabilities=["channel"]
-            input_schema={{type="object"}}
-        "#,
-            PROJECT.replace("[[instance]]", "[[instance]]\ntools=['hold']")
-        );
-        let runtime = Runtime::new(toml::from_str::<ConfigFile>(&project)?.resolve(dir.path())?);
+        let mut config = project(dir.path(), 1)?;
+        config.module("handler", "tool.js", Default::default());
+        let handler = config.modules["handler"].clone();
+        let js = handler
+            .js
+            .handler(Some([Capability::Channel].into()), Default::default())?;
+        tool(
+            &mut config,
+            "hold",
+            "hold",
+            Target::Module(handler, js),
+            Duration::from_secs(30),
+        )?;
+        config
+            .instance_tools
+            .insert("workers".into(), Arc::new(["hold".into()].into()));
+        let runtime = Runtime::new(config);
         let resources = Resources::default();
         let (pool, _) = Pool::start(&runtime, &resources)?;
         let group = &runtime.config.groups["workers"];
@@ -829,26 +867,21 @@ mod tests {
             await Channel.get("wait").recv();
         "#,
         )?;
-        let project = format!(
-            r#"
-            [runtime]
-            instance_threads=2
-            {}
-            [[tool]]
-            id="add"
-            instance="workers"
-            handler="add"
-            input_schema={{type="object"}}
-            [[tool]]
-            id="short"
-            instance="workers"
-            handler="add"
-            timeout_ms=1
-            input_schema={{type="object"}}
-        "#,
-            PROJECT.replace("= 70", "= 1")
-        );
-        let runtime = Runtime::new(toml::from_str::<ConfigFile>(&project)?.resolve(dir.path())?);
+        let mut config = project(dir.path(), 2)?;
+        config.groups.get_mut("workers").unwrap().scale = Default::default();
+        for (id, timeout) in [
+            ("add", Duration::from_secs(30)),
+            ("short", Duration::from_millis(1)),
+        ] {
+            tool(
+                &mut config,
+                id,
+                "add",
+                Target::Instance("workers".into()),
+                timeout,
+            )?;
+        }
+        let runtime = Runtime::new(config);
         let resources = Resources::default();
         let (pool, _) = Pool::start(&runtime, &resources)?;
         let group = &runtime.config.groups["workers"];
@@ -930,20 +963,10 @@ mod tests {
             for (;;) await Promise.resolve();
         "#,
         )?;
-        let project = format!(
-            r#"
-            [runtime]
-            instance_threads=2
-            {PROJECT}
-            [[module]]
-            name="busy"
-            entrypoint="busy.js"
-            [[instance]]
-            id="busy"
-            module="busy"
-        "#
-        );
-        let runtime = Runtime::new(toml::from_str::<ConfigFile>(&project)?.resolve(dir.path())?);
+        let mut config = project(dir.path(), 2)?;
+        config.module("busy", "busy.js", Default::default());
+        config.group("busy", "busy", Default::default())?;
+        let runtime = Runtime::new(config);
         let (pool, _) = Pool::start(&runtime, &Resources::default())?;
         let (_shutdown, stop) = watch::channel(false);
         let mut monitor = stop.clone();
@@ -991,15 +1014,13 @@ mod tests {
     #[tokio::test]
     async fn scheduler_reassigns_after_load_readiness_and_js_errors() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let project = PROJECT.replace("min = 70", "min = 1");
-        let config =
-            toml::from_str::<ConfigFile>(&format!("[runtime]\ninstance_threads=2\n{project}"))?
-                .resolve(dir.path())?;
+        let mut config = project(dir.path(), 2)?;
+        config.groups.get_mut("workers").unwrap().scale.min = 1;
         let runtime = Runtime::new(config);
         let group = &runtime.config.groups["workers"];
         let (pool, _) = Pool::start(&runtime, &Resources::default())?;
         let mut now = std::time::Instant::now();
-        let mut scheduler = crate::Scheduler::new(&runtime.config, now);
+        let mut scheduler = crate::scheduler::Scheduler::new(runtime.config.groups.values(), now);
         let mut previous = None;
         for attempt in 0..4 {
             let mut launches = scheduler.poll(now);
@@ -1020,7 +1041,9 @@ mod tests {
                     // The initial load failed on worker 0. Worker 1 is still idle.
                     assert_eq!(pool.routes.borrow()[&id], 1);
                 }
-                anyhow::ensure!(attempt != 1, "readiness failed");
+                if attempt == 1 {
+                    return Err(crate::Error::HookStopped);
+                }
                 Ok(())
             };
             let result = tokio::time::timeout(
@@ -1038,10 +1061,10 @@ mod tests {
             assert!(shutdown.is_closed());
             assert!(pool.routes.borrow().is_empty());
             let reason = result.as_ref().copied().unwrap_or(ExitReason::Failed);
-            assert!(!result.as_ref().is_err_and(|e| e.is::<WorkerLost>()));
+            assert!(!result.as_ref().is_err_and(|e| e.worker_lost()));
             match attempt {
                 0 => assert!(result.is_err()),
-                1 => assert_eq!(result.unwrap_err().to_string(), "readiness failed"),
+                1 => assert!(matches!(result, Err(crate::Error::HookStopped))),
                 2 => assert!(format!("{:#}", result.unwrap_err()).contains("failed in JS")),
                 _ => assert_eq!(result?, ExitReason::Completed),
             }
@@ -1063,10 +1086,7 @@ mod tests {
             dir.path().join("worker.js"),
             "throw Error('must not start');",
         )?;
-        let config =
-            toml::from_str::<ConfigFile>(&format!("[runtime]\ninstance_threads=1\n{PROJECT}"))?
-                .resolve(dir.path())?;
-        let runtime = Runtime::new(config);
+        let runtime = Runtime::new(project(dir.path(), 1)?);
         let group = &runtime.config.groups["workers"];
         let (pool, _) = Pool::start(&runtime, &Resources::default())?;
         let (shutdown, stop) = watch::channel(false);
@@ -1099,10 +1119,7 @@ mod tests {
             dir.path().join("worker.js"),
             r#"await Channel.get("wait").recv();"#,
         )?;
-        let config =
-            toml::from_str::<ConfigFile>(&format!("[runtime]\ninstance_threads=1\n{PROJECT}"))?
-                .resolve(dir.path())?;
-        let runtime = Runtime::new(config);
+        let runtime = Runtime::new(project(dir.path(), 1)?);
         let group = &runtime.config.groups["workers"];
         let (pool, _) = Pool::start(&runtime, &Resources::default())?;
         let channel = runtime.channel("wait").unwrap();
@@ -1160,20 +1177,10 @@ mod tests {
                 throw Error("timer did not fire");
         "#,
         )?;
-        let source = format!(
-            r#"
-            [runtime]
-            instance_threads=1
-            {PROJECT}
-            [[module]]
-            name="peer"
-            entrypoint="peer.js"
-            [[instance]]
-            id="peer"
-            module="peer"
-        "#
-        );
-        let runtime = Runtime::new(toml::from_str::<ConfigFile>(&source)?.resolve(dir.path())?);
+        let mut config = project(dir.path(), 1)?;
+        config.module("peer", "peer.js", Default::default());
+        config.group("peer", "peer", Default::default())?;
+        let runtime = Runtime::new(config);
         let (pool, _) = Pool::start(&runtime, &Resources::default())?;
         let (shutdown, stop) = watch::channel(false);
         let launch = |name: &str| {
@@ -1208,13 +1215,9 @@ mod tests {
             dir.path().join("worker.js"),
             r#"await Channel.get("wait").recv();"#,
         )?;
-        let project = PROJECT.replace(
-            "[[instance]]",
-            "[module.js.limits]\nexecution_timeout='250ms'\n[[instance]]",
-        );
-        let config =
-            toml::from_str::<ConfigFile>(&format!("[runtime]\ninstance_threads=1\n{project}"))?
-                .resolve(dir.path())?;
+        let mut config = project(dir.path(), 1)?;
+        config.groups.get_mut("workers").unwrap().js =
+            toml::from_str("limits.execution_timeout='250ms'")?;
         let runtime = Runtime::new(config);
         let group = &runtime.config.groups["workers"];
         let (pool, _) = Pool::start(&runtime, &Resources::default())?;
@@ -1236,11 +1239,7 @@ mod tests {
         .await?;
         assert_eq!(expired?, ExitReason::Stopped);
         assert_eq!(
-            limited
-                .unwrap_err()
-                .downcast_ref::<crate::error::SporeError>()
-                .unwrap()
-                .code,
+            limited.unwrap_err().spore().unwrap().code,
             "JS_EXECUTION_TIMEOUT"
         );
         assert!(channel.try_send(crate::Message::default()).is_err());
@@ -1264,19 +1263,18 @@ mod tests {
     async fn groups_with_hooks_use_the_configured_pool() -> Result<()> {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("worker.js"), "export function ready() {}")?;
-        let project = PROJECT.replace(
-            "[[instance.scheduler]]",
-            r#"
-            [instance.hooks]
-            after_ready=[{module="worker",handler="ready"}]
-            [[instance.scheduler]]
-        "#,
-        );
         for count in [1, 2, 4] {
-            let config = toml::from_str::<ConfigFile>(&format!(
-                "[runtime]\ninstance_threads={count}\n{project}"
-            ))?
-            .resolve(dir.path())?;
+            let mut config = project(dir.path(), count)?;
+            config.instance_hooks.insert(
+                "workers".into(),
+                vec![agent::hooks::Hook {
+                    point: agent::hooks::Point::AfterReady,
+                    module: "worker".into(),
+                    handler: "ready".into(),
+                    background: false,
+                    binding: "workers.after_ready".into(),
+                }],
+            );
             let runtime = Runtime::new(config);
             let resources = Resources::default();
             let references = Arc::strong_count(&resources.shared.models);
@@ -1300,10 +1298,7 @@ mod tests {
             await Channel.get("wait").recv();
         "#,
         )?;
-        let config =
-            toml::from_str::<ConfigFile>(&format!("[runtime]\ninstance_threads=1\n{PROJECT}"))?
-                .resolve(dir.path())?;
-        let runtime = Runtime::new(config);
+        let runtime = Runtime::new(project(dir.path(), 1)?);
         let ready = runtime.channel("ready").unwrap();
         let (stop, signal) = watch::channel(false);
         let owner = InstanceId::next();
@@ -1321,7 +1316,17 @@ mod tests {
             Ok::<_, anyhow::Error>(())
         };
         tokio::time::timeout(Duration::from_secs(10), async {
-            tokio::try_join!(runtime.run(signal), monitor)
+            tokio::try_join!(
+                async {
+                    runtime
+                        .bind(Default::default(), &signal)
+                        .await?
+                        .run(signal)
+                        .await
+                        .map_err(anyhow::Error::from)
+                },
+                monitor
+            )
         })
         .await??;
         Ok(())

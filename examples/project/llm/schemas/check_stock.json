@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "properties": {
+    "sku": {
+      "type": "string",
+      "enum": [
+        "A-17"
+      ]
+    }
+  },
+  "required": [
+    "sku"
+  ],
+  "additionalProperties": false
+}

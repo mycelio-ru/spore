@@ -113,7 +113,7 @@ fn chat(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsPromi
             // Encoding images may have suspended the caller since resolve().
             if messages
                 .iter()
-                .any(|m| matches!(m, llm::Message::UserParts(_)))
+                .any(|m| matches!(m, inference::llm::Message::UserParts(_)))
             {
                 super::access::enforce(&mut ctx.borrow_mut(), "model", &id, "run")?;
             }
@@ -128,11 +128,11 @@ fn chat(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsPromi
             };
             match result {
                 Ok(value) => JsValue::from_json(&value, &mut ctx.borrow_mut()),
-                Err(llm::ChatError::Input(message)) => {
+                Err(inference::llm::ChatError::Input(message)) => {
                     Err(JsNativeError::typ().with_message(message).into())
                 }
-                Err(llm::ChatError::Failure(code)) => {
-                    let mut error = crate::error::SporeError::new(
+                Err(inference::llm::ChatError::Failure(code)) => {
+                    let mut error = crate::errors::SporeError::new(
                         "ModelError",
                         code,
                         "model",
@@ -173,7 +173,7 @@ async fn run(this: &JsValue, args: &[JsValue], ctx: &RefCell<&mut Context>) -> J
         None => session.run(&input),
     });
     let failure = |code, message| {
-        let mut error = crate::error::SporeError::new("ModelError", code, "model", message);
+        let mut error = crate::errors::SporeError::new("ModelError", code, "model", message);
         error.details = serde_json::json!({"modelId": id});
         error.into_js(&mut ctx.borrow_mut())
     };

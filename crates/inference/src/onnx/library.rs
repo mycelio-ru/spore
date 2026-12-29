@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use crate::Result;
 use libloading::Library;
 use ort::environment::Environment;
 use std::{
@@ -16,11 +16,10 @@ pub(super) fn init() -> Result<Environment> {
         return Ok(environment.clone());
     }
     let exe = env::current_exe()?;
-    let dir = exe.parent().context("resolve executable directory")?;
+    let dir = exe.parent().ok_or(crate::Error::Executable)?;
     let path = library_path(dir);
     tracing::info!(path = %path.display(), "Loading ONNX Runtime");
-    let environment = load(&path)
-        .with_context(|| format!("load ONNX Runtime from {} (ORT_DYLIB_PATH)", path.display()))?;
+    let environment = load(&path).map_err(|e| crate::Error::LoadRuntime(path, Box::new(e)))?;
     *slot = Some(environment.clone());
     Ok(environment)
 }
@@ -59,23 +58,24 @@ fn load(path: &Path) -> Result<Environment> {
     unsafe {
         let get_base = library
             .get::<unsafe extern "system" fn() -> *const ort::sys::OrtApiBase>(c"OrtGetApiBase")?;
-        let base = get_base().as_ref().context("OrtGetApiBase returned null")?;
+        let base = get_base().as_ref().ok_or(crate::Error::NullApi)?;
         let version = (base.GetVersionString)();
-        ensure!(
-            !version.is_null(),
-            "ONNX Runtime returned a null version string"
-        );
+        if version.is_null() {
+            return Err(crate::Error::NullVersion);
+        }
         let version = CStr::from_ptr(version).to_str()?;
         let minor = version
             .split('.')
             .nth(1)
             .and_then(|n| n.parse::<u32>().ok());
-        ensure!(
-            minor.is_some_and(|n| n >= ort::MINOR_VERSION)
-                && !(base.GetApi)(ort::MINOR_VERSION).is_null(),
-            "ONNX Runtime {version} is incompatible with C API {}",
-            ort::MINOR_VERSION
-        );
+        if !(minor.is_some_and(|n| n >= ort::MINOR_VERSION)
+            && !(base.GetApi)(ort::MINOR_VERSION).is_null())
+        {
+            return Err(crate::Error::ApiVersion(format!(
+                "ONNX Runtime {version} is incompatible with C API {}",
+                ort::MINOR_VERSION
+            )));
+        };
     }
     // The handle remains live until ort has acquired its own reference.
     Ok(ort::init_from(path)?.build()?)

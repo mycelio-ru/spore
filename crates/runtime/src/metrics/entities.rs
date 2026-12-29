@@ -1,6 +1,6 @@
 //! Native instruments are shared by every registry selected for the same measurement.
 use super::{Binding, Destinations, Entity, MetricCatalog, MetricRegistry};
-use anyhow::Result;
+use crate::Result;
 use prometheus::{
     Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, Opts,
     core::Collector,
@@ -46,10 +46,10 @@ impl MetricCatalog {
         })
     }
 
-    pub(crate) fn bind_model(
+    pub fn bind_model(
         &mut self,
         id: &str,
-        provider: crate::config::ModelProvider,
+        provider: inference::ModelProvider,
         bindings: Vec<Binding>,
     ) -> Result<()> {
         self.bind(Entity::Model, id, bindings)?;
@@ -57,8 +57,8 @@ impl MetricCatalog {
             return Ok(());
         };
         let provider = match provider {
-            crate::config::ModelProvider::Cpu => "cpu",
-            crate::config::ModelProvider::Cuda { .. } => "cuda",
+            inference::ModelProvider::Cpu => "cpu",
+            inference::ModelProvider::Cuda { .. } => "cuda",
         };
         let inference = self
             .targets(dest, "inference", "model", id)
@@ -248,7 +248,7 @@ impl MetricCatalog {
                 let metrics = DatabaseMetrics {
                     open: group("open", "database")
                         .map(|t| -> Result<_> {
-                            Ok(Open {
+                            Ok(agent::databases::OpenMetrics {
                                 total: t.register(IntCounterVec::new(
                                     t.opts(
                                         "spore_database_open_total",
@@ -452,7 +452,7 @@ struct Inference {
 }
 
 impl ModelMetrics {
-    pub(crate) fn run<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub(crate) fn run<T, E>(&self, action: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
         let Some(metrics) = &self.inference else {
             return action();
         };
@@ -523,13 +523,9 @@ impl Drop for InstanceRun<'_> {
 
 #[derive(Default)]
 pub(crate) struct DatabaseMetrics {
-    pub(crate) open: Option<Open>,
+    pub(crate) open: Option<agent::databases::OpenMetrics>,
     requests: Option<Requests>,
     statements: Option<Histogram>,
-}
-pub(crate) struct Open {
-    pub(crate) total: IntCounterVec,
-    pub(crate) duration: Histogram,
 }
 struct Requests {
     total: IntCounterVec,
@@ -561,7 +557,7 @@ pub(crate) struct Request<'a> {
     result: &'static str,
 }
 impl Request<'_> {
-    pub(crate) fn finish<T, E: Into<anyhow::Error>>(self, result: Result<T, E>) -> Result<T> {
+    pub(crate) fn finish<T, E: Into<crate::Error>>(self, result: Result<T, E>) -> Result<T> {
         match result {
             Ok(value) => {
                 self.end("ok");
@@ -571,18 +567,13 @@ impl Request<'_> {
         }
     }
 
-    pub(crate) fn failed(self, error: impl Into<anyhow::Error>) -> anyhow::Error {
+    pub(crate) fn failed(self, error: impl Into<crate::Error>) -> crate::Error {
         let error = error.into();
-        self.end(match error.downcast_ref::<database::Error>() {
-            Some(database::Error::OutcomeUnknown(_)) => "outcome_unknown",
-            Some(database::Error::Statement { .. }) => "statement_error",
-            Some(database::Error::Conversion { .. }) => "conversion_error",
-            _ if error
-                .downcast_ref::<database::surrealdb::Error>()
-                .is_some_and(|e| e.is_connection()) =>
-            {
-                "outcome_unknown"
-            }
+        self.end(match &error {
+            crate::Error::Database(database::Error::OutcomeUnknown(_)) => "outcome_unknown",
+            crate::Error::Database(database::Error::Statement { .. }) => "statement_error",
+            crate::Error::Database(database::Error::Conversion { .. }) => "conversion_error",
+            crate::Error::Surreal(e) if e.is_connection() => "outcome_unknown",
             _ => "error",
         });
         error
@@ -626,7 +617,10 @@ mod tests {
         let counters = metrics.requests.as_ref().unwrap();
         assert_eq!(counters.in_flight.get(), 1);
         let result = db.request::<()>(std::future::pending()).await;
-        assert!(request.finish(result).unwrap_err().is::<database::Error>());
+        assert!(matches!(
+            request.finish(result),
+            Err(crate::Error::Database(_))
+        ));
         assert_eq!(counters.in_flight.get(), 0);
         assert_eq!(
             counters

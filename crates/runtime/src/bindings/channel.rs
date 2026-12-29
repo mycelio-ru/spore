@@ -182,7 +182,7 @@ pub(super) fn closed_error(
     } else {
         "read from"
     };
-    let mut error = crate::error::SporeError::new(
+    let mut error = crate::errors::SporeError::new(
         "ChannelClosedError",
         "CHANNEL_CLOSED",
         "channel",

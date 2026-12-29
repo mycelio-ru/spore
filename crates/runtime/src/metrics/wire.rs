@@ -1,4 +1,4 @@
-use anyhow::Result;
+use crate::Result;
 use prometheus::{
     Encoder, ProtobufEncoder, TextEncoder,
     proto::{Gauge, MetricFamily, MetricType},

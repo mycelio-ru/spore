@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use inference::Model;
-use ort::{Error, ErrorCode};
+use ort::ErrorCode;
 use std::path::Path;
 use tensor::{Tensor, TensorData};
 
@@ -30,20 +30,23 @@ fn runs_double_on_cpu() -> Result<()> {
 
 #[test]
 fn distinguishes_missing_and_corrupt_model_files() -> Result<()> {
+    fn code(error: inference::Error) -> ErrorCode {
+        let inference::Error::LoadModel { source, .. } = error else {
+            panic!("{error}")
+        };
+        let inference::Error::Ort(error) = *source else {
+            panic!("{source}")
+        };
+        error.code()
+    }
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("broken.onnx");
     let missing = Model::load(&path).err().expect("missing model");
-    assert_eq!(
-        missing.downcast_ref::<Error>().unwrap().code(),
-        ErrorCode::NoSuchFile
-    );
+    assert_eq!(code(missing), ErrorCode::NoSuchFile);
     std::fs::write(&path, b"invalid protobuf")?;
     let corrupt = Model::load(&path).err().expect("corrupt model");
-    assert_eq!(
-        corrupt.downcast_ref::<Error>().unwrap().code(),
-        ErrorCode::InvalidProtobuf
-    );
     assert!(corrupt.to_string().contains("broken.onnx"));
+    assert_eq!(code(corrupt), ErrorCode::InvalidProtobuf);
     Ok(())
 }
 

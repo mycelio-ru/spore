@@ -1,4 +1,5 @@
 use crate::{engine, receiver::Receiver};
+use signal_processor_sdk::Error;
 use signal_processor_sdk::{Plugin, PortResult, Ports, Property, SamplePort, Value, sys::*};
 use std::{ffi::CStr, sync::Mutex};
 
@@ -38,13 +39,15 @@ impl Plugin for Nfm {
         Property::new(c"squelch_db", SPORE_F64, SPORE_READ_WRITE).with_unit(c"dBFS"),
     ];
 
-    fn create(params: &[(&CStr, Value)]) -> Result<Self, String> {
+    fn create(params: &[(&CStr, Value)]) -> Result<Self, Error> {
         let freq = params
             .iter()
             .find(|(k, _)| *k == c"freq_hz")
             .map(|(_, v)| v);
         let Some(Value::Integer(freq_hz @ 0..)) = freq else {
-            return Err("expected nonnegative integer freq_hz".into());
+            return Err(Error::Invalid(
+                "expected nonnegative integer freq_hz".into(),
+            ));
         };
         let squelch_db = -18.0_f64;
         Ok(Self(Mutex::new(Settings {
@@ -55,7 +58,7 @@ impl Plugin for Nfm {
         })))
     }
 
-    fn set(&self, name: &CStr, value: Value) -> Result<(), String> {
+    fn set(&self, name: &CStr, value: Value) -> Result<(), Error> {
         let mut settings = self.0.lock().unwrap();
         match (name.to_bytes(), value) {
             (b"freq_hz", Value::Integer(f @ 0..)) => {
@@ -63,7 +66,9 @@ impl Plugin for Nfm {
                     .capture
                     .is_some_and(|(center, rate)| !in_band(f, center, rate))
                 {
-                    return Err("station is outside the captured band".into());
+                    return Err(Error::Invalid(
+                        "station is outside the captured band".into(),
+                    ));
                 }
                 settings.freq_hz = f;
             }
@@ -72,20 +77,20 @@ impl Plugin for Nfm {
                 settings.min_power = 10f64.powf(db / 10.) as f32;
             }
             _ => {
-                return Err(
+                return Err(Error::Invalid(
                     "expected a nonnegative freq_hz or squelch_db in [-120, 0] dBFS".into(),
-                );
+                ));
             }
         }
         Ok(())
     }
 
-    fn get(&self, name: &CStr) -> Result<Value, String> {
+    fn get(&self, name: &CStr) -> Result<Value, Error> {
         let settings = self.0.lock().unwrap();
         match name.to_bytes() {
             b"freq_hz" => Ok(Value::Integer(settings.freq_hz)),
             b"squelch_db" => Ok(Value::Real(settings.squelch_db)),
-            _ => Err("unknown variable".into()),
+            _ => Err(Error::UnknownVariable),
         }
     }
 

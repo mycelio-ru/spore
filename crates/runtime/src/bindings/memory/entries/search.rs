@@ -3,7 +3,7 @@ use boa_engine::object::builtins::JsArray;
 use std::collections::HashSet;
 
 fn unavailable(ctx: &mut Context) -> boa_engine::JsError {
-    crate::error::SporeError::new(
+    crate::errors::SporeError::new(
         "SporeError",
         "MEMORY_SEARCH_UNAVAILABLE",
         "memory",
@@ -144,7 +144,7 @@ pub(super) fn start(
             } else {
                 database().lexical(&entries.0, &search).await
             }
-            .map_err(|e| e.into_js(&mut ctx.borrow_mut()))?;
+            .map_err(|e| errors::into_js(e, &mut ctx.borrow_mut()))?;
             let mut selected = Vec::new();
             {
                 let mut ctx = ctx.borrow_mut();
@@ -185,7 +185,7 @@ pub(super) fn start(
                 database()
                     .neighbors(&entries.0, request, key.as_deref())
                     .await
-                    .map_err(|e| e.into_js(&mut ctx.borrow_mut()))?
+                    .map_err(|e| errors::into_js(e, &mut ctx.borrow_mut()))?
                     .into_iter()
                     .map(|hit| (hit.id, hit.version))
                     .collect()
@@ -193,7 +193,7 @@ pub(super) fn start(
                 database()
                     .current(&entries.0, &selected)
                     .await
-                    .map_err(|e| e.into_js(&mut ctx.borrow_mut()))?
+                    .map_err(|e| errors::into_js(e, &mut ctx.borrow_mut()))?
             };
             let mut ctx = ctx.borrow_mut();
             authorize(&mut ctx)?;

@@ -1,32 +1,10 @@
+use crate::{TryRecvError, WaitError};
 use std::{
     future::Future,
     pin::Pin,
     task::{Context, Poll},
 };
 use tokio::sync::{mpsc, oneshot};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WaitError {
-    Closed,
-    Cancelled,
-}
-
-impl std::fmt::Display for WaitError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Closed => "channel closed",
-            Self::Cancelled => "channel operation cancelled",
-        })
-    }
-}
-impl std::error::Error for WaitError {}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TryRecvError {
-    Empty,
-    Closed,
-    Cancelled,
-}
 
 /// An explicit None completes a waiter at EOF. A dropped sender means cancellation.
 pub enum Pending<T> {

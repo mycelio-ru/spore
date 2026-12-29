@@ -17,7 +17,7 @@ pub struct BlockPool {
 }
 
 impl BlockPool {
-    pub fn new(mode: SporeMode, frames: usize, count: usize) -> Result<Arc<Self>, &'static str> {
+    pub fn new(mode: SporeMode, frames: usize, count: usize) -> crate::Result<Arc<Self>> {
         Self::with_wait_count(mode, frames, count, None)
     }
 
@@ -26,10 +26,8 @@ impl BlockPool {
         frames: usize,
         count: usize,
         wait_count: Option<watch::Sender<usize>>,
-    ) -> Result<Arc<Self>, &'static str> {
-        let frame_bytes = mode
-            .frame_bytes()
-            .ok_or("unsupported frame layout or format")?;
+    ) -> crate::Result<Arc<Self>> {
+        let frame_bytes = mode.frame_bytes().ok_or(crate::Error::UnsupportedLayout)?;
         if !mode.sample_rate_hz.is_finite()
             || mode.sample_rate_hz <= 0.0
             || !(mode.scale == SPORE_SCALE_ANY
@@ -38,23 +36,23 @@ impl BlockPool {
                     && mode.full_scale.is_finite()
                     && mode.full_scale > 0.0))
         {
-            return Err("invalid actual sample mode");
+            return Err(crate::Error::ActualSampleMode);
         }
         if frames == 0 || count == 0 {
-            return Err("empty block pool");
+            return Err(crate::Error::EmptyPool);
         }
         let words = frames
             .checked_mul(frame_bytes)
-            .ok_or("block too large")?
+            .ok_or(crate::Error::BlockSize)?
             .div_ceil(4);
         let mut free = Vec::new();
         free.try_reserve_exact(count)
-            .map_err(|_| "pool too large")?;
+            .map_err(crate::Error::PoolSize)?;
         for _ in 0..count {
             let mut buffer = Vec::new();
             buffer
                 .try_reserve_exact(words)
-                .map_err(|_| "block too large")?;
+                .map_err(crate::Error::BlockAllocation)?;
             buffer.resize(words, 0);
             free.push(buffer);
         }

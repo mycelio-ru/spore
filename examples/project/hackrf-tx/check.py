@@ -3,14 +3,20 @@ import argparse
 from array import array
 import filecmp
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import tomllib
 import wave
+
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+from serve_check import serve_check
+
 
 PROJECT = Path(__file__).resolve().parent
 RELEASE = PROJECT.parents[2] / "target/release"
@@ -40,7 +46,7 @@ def prepare(work, loopback=False):
     shutil.copyfile(PROJECT / "receiver.js", work / "receiver.js")
     (work / "libnfm.so").symlink_to(RELEASE / "libnfm.so")
     config = tomllib.loads((work / "config.toml").read_text())
-    center = config["signal-processor"][0]["params"]["freq_hz"]
+    center = int(config["signal-processor"][0]["params"]["freq"].removesuffix("Hz"))
     metadata = {
         "global": {"core:version": "1.2.6", "core:datatype": "ci8", "core:sample_rate": IQ_HZ},
         "captures": [{"core:sample_start": 0, "core:frequency": center}],
@@ -59,13 +65,9 @@ def prepare(work, loopback=False):
 
 
 def verify(work, config):
-    result = subprocess.run(
-        [RELEASE / "spore", "serve", "--config", config], cwd=work,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
-    )
-    print(result.stdout, end="", flush=True)
-    result.check_returncode()
-    if "NFM voice verified" not in result.stdout:
+    log = serve_check(RELEASE / "spore", work, config, 1, 60)
+    print(log, end="", flush=True)
+    if "NFM voice verified" not in log:
         raise RuntimeError("Missing confirmation from receiver.js")
 
 
@@ -76,18 +78,13 @@ def ptt(work, serial, center):
         if iq.seek(0, 2) != 2 * SAMPLES:
             raise ValueError("Unexpected I/Q length before PTT")
         iq.truncate(2 * (SAMPLES + padding))
-    template = (PROJECT / "ptt.toml").read_text()
-    config = template.replace("@SERIAL@", serial).replace('"@TX_HZ@"', str(center))
-    (work / "ptt.toml").write_text(config)
+    env = dict(os.environ, SPORE_SERIAL=serial, SPORE_TX_HZ=str(center))
+    shutil.copyfile(PROJECT / "ptt.toml", work / "ptt.toml")
     shutil.copyfile(PROJECT / "ptt.js", work / "ptt.js")
     print(f"One Spore PTT cycle at {center} Hz, {SAMPLES + padding} I/Q pairs", flush=True)
-    result = subprocess.run([
-        "timeout", "-s", "INT", "-k", "2s", "13s",
-        RELEASE / "spore", "serve", "--config", "ptt.toml",
-    ], cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    print(result.stdout, end="", flush=True)
-    result.check_returncode()
-    if "PTT verified" not in result.stdout:
+    log = serve_check(RELEASE / "spore", work, "ptt.toml", 1, 13, env=env)
+    print(log, end="", flush=True)
+    if "PTT verified" not in log:
         raise RuntimeError("Missing confirmation of TX completion and RX restart")
 
 

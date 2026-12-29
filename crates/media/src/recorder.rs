@@ -30,7 +30,7 @@ pub fn probe(output: &OsStr, encoder: &OsStr) -> FfmpegCommand {
     cmd
 }
 
-use anyhow::{Context, Result, bail, ensure};
+use crate::Result;
 use image::Image;
 use std::{
     io::Write,
@@ -47,7 +47,7 @@ enum State {
     Idle,
     Writing(Session),
     Closed,
-    Failed(String),
+    Failed(Arc<crate::Error>),
 }
 
 enum Destination {
@@ -105,10 +105,11 @@ impl Session {
         cmd.args(["-i", "pipe:0", "-c:v", "libx264", "-pix_fmt", format]);
         let file = match output {
             Destination::File(path) => {
-                ensure!(!path.try_exists()?, "record output already exists");
-                let file =
-                    NamedTempFile::new_in(path.parent().context("missing output directory")?)
-                        .context("create recording in output directory")?;
+                if path.try_exists()? {
+                    return Err(crate::Error::OutputExists);
+                }
+                let file = NamedTempFile::new_in(path.parent().ok_or(crate::Error::Directory)?)
+                    .map_err(crate::Error::CreateRecording)?;
                 cmd.args(["-f", "matroska", "-fd", "1", "fd:"]);
                 cmd.as_inner_mut()
                     .stdout(file.as_file().try_clone()?)
@@ -136,8 +137,11 @@ impl Session {
                 None
             }
         };
-        let mut child = cmd.as_inner_mut().spawn().context("start FFmpeg encoder")?;
-        let mut stdin = child.stdin.take().context("missing FFmpeg encoder stdin")?;
+        let mut child = cmd
+            .as_inner_mut()
+            .spawn()
+            .map_err(crate::Error::StartEncoder)?;
+        let mut stdin = child.stdin.take().ok_or(crate::Error::Stdin)?;
         let encoder = interrupt.attach(child)?;
         let live = match output {
             Destination::Rtsp(_) => Some(live::LiveInput::start(
@@ -173,11 +177,12 @@ impl Recorder {
 
     pub fn with_frame_rate(path: impl AsRef<Path>, fps: u32) -> Result<Self> {
         // Matroska timestamps in this muxer have millisecond resolution.
-        ensure!((1..=1000).contains(&fps), "frame rate must be 1..=1000 fps");
-        ensure!(
-            path.as_ref().file_name().is_some(),
-            "expected output file name"
-        );
+        if !(1..=1000).contains(&fps) {
+            return Err(crate::Error::FrameRate);
+        }
+        if path.as_ref().file_name().is_none() {
+            return Err(crate::Error::Filename);
+        }
         Ok(Self {
             output: Destination::File(std::path::absolute(path)?),
             interrupt: Default::default(),
@@ -188,7 +193,9 @@ impl Recorder {
 
     pub fn connect(url: &str, fps: u32, interrupt: crate::Interrupt) -> Result<Self> {
         if url.starts_with("rtsp://") {
-            ensure!((1..=1000).contains(&fps), "frame rate must be 1..=1000 fps");
+            if !(1..=1000).contains(&fps) {
+                return Err(crate::Error::FrameRate);
+            }
             Ok(Self {
                 output: Destination::Rtsp(url.to_owned()),
                 fps,
@@ -213,18 +220,17 @@ impl Recorder {
         }
         let session = match &mut self.state {
             State::Writing(session) => session,
-            State::Closed => bail!("record: recorder closed"),
-            State::Failed(reason) => bail!("{reason}"),
+            State::Closed => return Err(crate::Error::Closed),
+            State::Failed(reason) => return Err(crate::Error::Previous(reason.clone())),
             State::Idle => unreachable!("session started"),
         };
-        ensure!(
-            session.dimensions == dimensions,
-            "record: frame dimensions changed"
-        );
+        if session.dimensions != dimensions {
+            return Err(crate::Error::FrameChanged);
+        }
         // write_all borrows the frame until its last byte is copied to the pipe.
         let result = session
             .write_frame(&frame, at)
-            .context("send RGB24 frame to FFmpeg");
+            .map_err(|e| crate::Error::SendFrame(Box::new(e)));
         if let Err(error) = result {
             return self.fail(error);
         }
@@ -233,25 +239,21 @@ impl Recorder {
 
     pub fn close(&mut self) -> Result<()> {
         if let State::Failed(reason) = &self.state {
-            bail!("{reason}");
+            return Err(crate::Error::Previous(reason.clone()));
         }
         let State::Writing(mut session) = std::mem::replace(&mut self.state, State::Closed) else {
             return Ok(());
         };
         drop(session.stdin.take());
         let result = (|| {
-            let status = session
-                .encoder
-                .wait()
-                .context("wait for FFmpeg file encoder")?;
-            ensure!(
-                status.success(),
-                "finalize recording: FFmpeg exited with {status}"
-            );
+            let status = session.encoder.wait().map_err(crate::Error::WaitEncoder)?;
+            if !status.success() {
+                return Err(crate::Error::EncoderExit(status));
+            }
             // Link the completed file without overwriting a competing writer.
             if let (Some(file), Destination::File(path)) = (session.file, &self.output) {
                 file.persist_noclobber(path)
-                    .context("publish completed recording")?;
+                    .map_err(|error| crate::Error::Publish(error.error))?;
             }
             Ok(())
         })();
@@ -261,9 +263,10 @@ impl Recorder {
         Ok(())
     }
 
-    fn fail(&mut self, error: anyhow::Error) -> Result<()> {
-        self.state = State::Failed(format!("{error:#}"));
-        Err(error)
+    fn fail(&mut self, error: crate::Error) -> Result<()> {
+        let error = Arc::new(error);
+        self.state = State::Failed(error.clone());
+        Err(crate::Error::Previous(error))
     }
 }
 

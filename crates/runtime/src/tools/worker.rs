@@ -50,7 +50,7 @@ impl Client {
         };
         let route = Route::Bound {
             endpoint,
-            deadline: super::Instant::now() + tool.timeout,
+            deadline: tokio::time::Instant::now() + tool.timeout,
         };
         let sender = self.sender.clone();
         async move {

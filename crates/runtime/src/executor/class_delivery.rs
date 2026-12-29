@@ -39,7 +39,7 @@ async fn instance(
     group: &InstanceGroup,
     channels: Registry,
     stop: watch::Receiver<bool>,
-) -> anyhow::Result<Executor> {
+) -> crate::Result<Executor> {
     let access = ChannelAccess {
         id: group.new_instance().id,
         channels,

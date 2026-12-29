@@ -90,7 +90,7 @@ async fn documented_project_serves_stops_and_recovers_on_the_same_ports() {
     drop((a, b, m));
 
     let child = start_project(dir.path()).await;
-    let client = spore_http::client(WAIT).unwrap();
+    let client = http::client(WAIT).unwrap();
     let base = format!("http://{operator}");
     let file = client
         .get(format!("{base}/reports/latest"))

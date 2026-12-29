@@ -25,16 +25,15 @@ def prepare(work, serial, speech, *, worker=None):
     for plugin in PLUGINS:
         (work / plugin.name).symlink_to(plugin)
     shutil.copyfile(PROJECT / "echo.js", work / "echo.js")
-    config = (PROJECT / "config.toml").read_text().replace('"@SPEECH@"', str(speech).lower())
+    config = (PROJECT / "config.toml").read_text()
+    env = dict(os.environ, SPORE_SPEECH=str(speech).lower(), SPORE_SERIAL=serial or "0007",
+               SPORE_DRIVER="hackrf" if serial else "spore_test")
     if speech:
         shutil.copyfile(worker or PROJECT / "speech.js", work / "speech.js")
         shutil.copytree(PROJECT / "lib", work / "lib")
         (work / "models").symlink_to(PROJECT / "models")
         config += "\n" + (PROJECT / "speech.toml").read_text()
-    if serial:
-        config = config.replace("@DRIVER@", "hackrf").replace("@SERIAL@", serial)
-    else:
-        config = config.replace("@DRIVER@", "spore_test").replace("@SERIAL@", "0007")
+    if not serial:
         config = config.replace('[signal-device.options]', '[signal-device.options]\nprofile="echo"\ntrace="echo"')
         if speech:
             config = config.replace('profile="echo"', 'profile="echo"\nvoice="voice.pcm"')
@@ -43,9 +42,10 @@ def prepare(work, serial, speech, *, worker=None):
                 if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, 48000):
                     raise ValueError("Expected mono PCM S16 at 48 kHz")
                 (work / "voice.pcm").write_bytes(wav.readframes(wav.getnframes()))
-        if 'driver = "spore_test"' not in config or "hackrf" in config:
+        if env["SPORE_DRIVER"] != "spore_test" or 'driver = "${SPORE_DRIVER}"' not in config or "hackrf" in config:
             raise RuntimeError("Expected only the simulated radio")
     (work / "config.toml").write_text(config)
+    return env
 
 
 def check_reply(path, duration, speech=False):
@@ -94,12 +94,12 @@ def stop(app):
             app.kill()
 
 
-def capture(work, cycles, completed=None):
-    driver = ROOT / "crates/runtime/tests/fixtures/soapy/receiver.cc"
+def capture(work, env, cycles, completed=None):
+    driver = ROOT / "crates/server/tests/fixtures/soapy/receiver.cc"
     subprocess.run(["c++", "-std=c++17", "-shared", "-fPIC", driver, "-lSoapySDR",
                     "-o", work / "libechoTest.so"], check=True)
     trace = work / "echo"
-    env = dict(os.environ, SOAPY_SDR_PLUGIN_PATH=str(work))
+    env = dict(env, SOAPY_SDR_PLUGIN_PATH=str(work))
     log = work / "spore.log"
     with log.open("w") as output, subprocess.Popen(
             [SPORE, "serve", "--config", "config.toml"], cwd=work, env=env,
@@ -120,9 +120,9 @@ def capture(work, cycles, completed=None):
     return trace, log
 
 
-def simulate(work, speech):
+def simulate(work, env, speech):
     cycles = 1 if speech else 2
-    trace, log = capture(work, cycles)
+    trace, log = capture(work, env, cycles)
     cycle = "setup rx\nstart rx\ncarrier off\nstop rx\nclose rx\nsetup tx\nstart tx\nstop tx\nclose tx\n"
     if speech:
         cycle = cycle.replace("carrier off\n", "carrier off\n" * 2)
@@ -144,11 +144,11 @@ def simulate(work, speech):
     print("Echo verified: two replies, pause, 10 s limit, high/low tones, RX restart and shutdown")
 
 
-def live(work):
+def live(work, env):
     print("Live automatic transmission enabled. Press Ctrl+C to stop.", flush=True)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     with subprocess.Popen([SPORE, "serve", "--config", "config.toml"], cwd=work,
-                          start_new_session=True) as app:
+                          env=env, start_new_session=True) as app:
         try:
             return app.wait()
         except KeyboardInterrupt:
@@ -168,10 +168,10 @@ def main():
         parser.error("Run prepare_models.py first")
     with tempfile.TemporaryDirectory(prefix="spore-echo-") as directory:
         work = Path(directory)
-        prepare(work, args.ptt, args.speech)
+        env = prepare(work, args.ptt, args.speech)
         if not args.ptt:
-            return simulate(work, args.speech)
-        return live(work)
+            return simulate(work, env, args.speech)
+        return live(work, env)
 
 
 if __name__ == "__main__":

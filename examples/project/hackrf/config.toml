@@ -13,7 +13,7 @@ id = "nfm_rx"
 path = "../../../target/release/libnfm.so"
 
 [signal-processor.params]
-freq_hz = 433_512_500
+freq = "433512500Hz"
 
 [[audio-output]]
 id = "speaker"

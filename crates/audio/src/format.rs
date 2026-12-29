@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use crate::{Error, Result};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PcmFormat {
@@ -16,16 +16,15 @@ pub struct PcmMode {
 
 impl PcmMode {
     pub fn frame_bytes(self) -> Result<usize> {
-        ensure!(
-            self.sample_rate_hz > 0 && self.channels > 0,
-            "invalid PCM mode"
-        );
+        if !(self.sample_rate_hz > 0 && self.channels > 0) {
+            return Err(Error::InvalidMode);
+        }
         let width = match self.format {
             PcmFormat::F32 => 4,
             PcmFormat::S16 => 2,
         };
         (self.channels as usize)
             .checked_mul(width)
-            .context("PCM frame too large")
+            .ok_or(Error::FrameTooLarge)
     }
 }

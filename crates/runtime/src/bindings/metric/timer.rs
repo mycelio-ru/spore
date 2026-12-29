@@ -4,8 +4,6 @@ use boa_engine::object::ObjectInitializer;
 use prometheus::HistogramTimer;
 use std::{cell::RefCell, rc::Rc};
 
-pub(super) const COARSE: bool = cfg!(all(feature = "coarse-timer", target_os = "linux"));
-
 struct Measurement {
     clock: Option<HistogramTimer>,
     local: Option<Rc<local::Buffer>>,
@@ -46,13 +44,13 @@ impl Timer {
             }
         };
         let clock = if coarse {
-            #[cfg(all(feature = "coarse-timer", target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             {
                 histogram.start_coarse_timer()
             }
-            #[cfg(not(all(feature = "coarse-timer", target_os = "linux")))]
+            #[cfg(not(target_os = "linux"))]
             {
-                return Err(error("timer", "coarseTimer is unavailable in this build"));
+                return Err(error("timer", "coarseTimer requires Linux"));
             }
         } else {
             histogram.start_timer()

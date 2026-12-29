@@ -151,8 +151,8 @@ id="free"
 [[http-client]]
 id="small"
 base_url="http://{edge_addr}/"
-timeout_ms=500
-max_response_bytes=3
+timeout='500ms'
+max_response_size='3B'
 [[http-client]]
 id="local"
 base_url="http://{local}/"

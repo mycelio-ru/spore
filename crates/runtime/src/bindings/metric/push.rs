@@ -1,6 +1,5 @@
 use super::*;
-#[cfg(feature = "metrics-push")]
-use spore_http::http::Method;
+use http::http::Method;
 
 pub(super) fn methods(class: &mut ClassBuilder<'_>) {
     class.method(js_string!("push"), 1, NativeFunction::from_fn_ptr(push));
@@ -11,7 +10,6 @@ pub(super) fn methods(class: &mut ClassBuilder<'_>) {
     );
 }
 
-#[cfg(feature = "metrics-push")]
 fn hostname(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     #[cfg(unix)]
     let uname = rustix::system::uname();
@@ -25,7 +23,6 @@ fn hostname(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         .into())
 }
 
-#[cfg(feature = "metrics-push")]
 fn prepare(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsPromise> {
     let (id, registry) = registry(this, "read", ctx)?;
     let catalog = ctx.get_data::<Arc<MetricCatalog>>().unwrap().clone();
@@ -93,23 +90,9 @@ fn prepare(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsPr
     ))
 }
 
-#[cfg(feature = "metrics-push")]
 fn push(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     match prepare(this, args, ctx) {
         Ok(promise) => Ok(promise.into()),
         Err(e) => Ok(JsPromise::reject(e, ctx)?.into()),
     }
-}
-
-#[cfg(not(feature = "metrics-push"))]
-fn push(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    Ok(JsPromise::reject(error("push", "requires the metrics-push feature"), ctx)?.into())
-}
-
-#[cfg(not(feature = "metrics-push"))]
-fn hostname(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Err(error(
-        "hostnameGroupingKey",
-        "requires the metrics-push feature",
-    ))
 }

@@ -1,18 +1,15 @@
 //! Suspend synchronous native calls on the JS context’s owning thread.
 use crate::execution::{ExecutionContext, Stop};
+use agent::registry::Turn;
 use corosensei::{Coroutine, CoroutineResult, Yielder};
 use std::task::{Context, Poll, Waker};
-use std::{
-    cell::Cell,
-    sync::{Arc, OnceLock, Weak},
-};
+use std::{cell::Cell, sync::Arc};
 use tokio::sync::watch;
 
 // A normal Pending has already left the execution scope. A synchronous wait
 // is still inside that scope and must re-enter it before resuming the stack.
 type Pause = Yielder<Waker, Option<ExecutionContext>>;
 tokio::task_local! {
-    static TURN: Weak<Turn>;
     static ACTIVE: Active;
 }
 
@@ -33,36 +30,6 @@ pub(super) async fn drain_jobs<T>(jobs: impl Future<Output = T>) -> T {
         poll
     })
     .await
-}
-
-// Registry round trips suspend the stack but do not end the current JS turn.
-#[derive(Default)]
-pub(crate) struct Turn(OnceLock<Arc<tokio::sync::Notify>>);
-
-impl Turn {
-    pub fn current() -> Weak<Self> {
-        TURN.try_with(Weak::clone).unwrap_or_default()
-    }
-
-    pub fn defer(wake: &Arc<tokio::sync::Notify>) -> Weak<Self> {
-        let turn = Self::current();
-        if let Some(active) = turn.upgrade() {
-            active.0.get_or_init(|| wake.clone());
-        }
-        turn
-    }
-
-    pub async fn enter<T>(turn: Weak<Self>, work: impl Future<Output = T>) -> T {
-        TURN.scope(turn, work).await
-    }
-}
-
-impl Drop for Turn {
-    fn drop(&mut self) {
-        if let Some(wake) = self.0.get() {
-            wake.notify_one();
-        }
-    }
 }
 
 pub(crate) fn active() -> bool {
@@ -179,7 +146,7 @@ pub(super) async fn run<T: 'static>(
     std::future::poll_fn(|cx| {
         let current = Arc::downgrade(turn.get_or_insert_with(|| Arc::new(Turn::default())));
         let (step, yielding) = fiber.owner.enter(|| {
-            TURN.sync_scope(current, || {
+            Turn::enter_sync(current, || {
                 ACTIVE.sync_scope(Active::default(), || {
                     let step = fiber.stack.resume(cx.waker().clone());
                     (step, ACTIVE.with(|active| active.yielding.get()))

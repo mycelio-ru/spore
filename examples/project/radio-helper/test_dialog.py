@@ -1,5 +1,6 @@
 """Exercise the actual helper and agent across two Spore processes without SDR or ONNX."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -62,12 +63,13 @@ async function ask(id, code) {
 
 def exercise(work, endpoint, actions, expected, search=None):
     channels = (echo.PROJECT / "speech.toml").read_text()
-    config = channels[channels.index("[[channel]]"):] + PEER + settings(work / "archive", *endpoint, search=search)
+    extra, variables = settings(work / "archive", *endpoint, search=search)
+    config = channels[channels.index("[[channel]]"):] + PEER + extra
     (work / "config.toml").write_text(config)
     (work / "peer.js").write_text(DRIVER + actions)
     log = work / "spore.log"
     with log.open("w") as out, subprocess.Popen(
-            [echo.SPORE, "serve", "--config", "config.toml"], cwd=work,
+            [echo.SPORE, "serve", "--config", "config.toml"], cwd=work, env=dict(os.environ, **variables),
             stdout=out, stderr=subprocess.STDOUT) as proc:
         try:
             deadline = time.monotonic() + 15

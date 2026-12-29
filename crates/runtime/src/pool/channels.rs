@@ -1,5 +1,6 @@
 use super::*;
-use crate::{Message, config::ConfigFile};
+use crate::Message;
+use anyhow::{Context, Result};
 use std::time::Duration;
 
 #[tokio::test]
@@ -62,37 +63,15 @@ async fn exchange(threads: usize, capacity: usize, cancel: bool) -> Result<()> {
             count = if cancel { capacity } else { 16 }
         ),
     )?;
-    let project = format!(
-        r#"
-        [runtime]
-        instance_threads = {threads}
-        [[module]]
-        name = "sender"
-        entrypoint = "sender.js"
-        [[instance]]
-        id = "sender"
-        module = "sender"
-        [[module]]
-        name = "receiver"
-        entrypoint = "receiver.js"
-        [[instance]]
-        id = "receiver"
-        module = "receiver"
-        [[channel]]
-        id = "data"
-        capacity = {capacity}
-        publish = true
-        [[channel]]
-        id = "ready"
-        capacity = 0
-        publish = true
-        [[channel]]
-        id = "go"
-        capacity = 0
-        publish = true
-    "#
-    );
-    let runtime = Runtime::new(toml::from_str::<ConfigFile>(&project)?.resolve(dir.path())?);
+    let mut config = crate::Settings::fixture(dir.path(), threads)?;
+    for name in ["sender", "receiver"] {
+        config.module(name, &format!("{name}.js"), Default::default());
+        config.group(name, name, Default::default())?;
+    }
+    config.channel("data", capacity);
+    config.channel("ready", 0);
+    config.channel("go", 0);
+    let runtime = Runtime::new(config);
     let (pool, _) = Pool::start(&runtime, &Resources::default())?;
     let (_shutdown, stop) = watch::channel(false);
     let mut monitor = stop.clone();

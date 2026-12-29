@@ -1,3 +1,5 @@
+mod errors;
+
 use super::{access, task::worker};
 use crate::agents::Registry;
 use crate::agents::{
@@ -52,7 +54,7 @@ pub(super) fn active(
     }
     registry
         .authorized(access::policy(ctx), id, action)
-        .map_err(|e| e.into_js(ctx))
+        .map_err(|e| crate::errors::SporeError::from(e).into_js(ctx))
 }
 
 pub(super) fn id(value: &JsValue) -> JsResult<String> {
@@ -191,7 +193,7 @@ fn dispose(owner: &str, ctx: &mut Context) -> JsResult<()> {
     }
     registry(ctx)
         .dispose_as(access::policy(ctx), owner)
-        .map_err(|e| e.into_js(ctx))
+        .map_err(|e| crate::errors::SporeError::from(e).into_js(ctx))
 }
 
 fn control(name: &str, this: &JsValue, ctx: &mut Context) -> JsResult<JsPromise> {
@@ -386,7 +388,7 @@ fn temporary(
             Some(Backend::Volume(name.clone(), volume))
         }
         Some(Recovery::Database(name)) => {
-            if ctx.get_data::<crate::databases::Databases>().is_none() {
+            if ctx.get_data::<::agent::databases::Databases>().is_none() {
                 return Err(access::denied_error(ctx));
             }
             Some(Backend::Database(name.clone()))
@@ -416,7 +418,7 @@ fn temporary(
     let (id, entry) = result.map_err(|error| match error {
         BuildError::Type(msg) => JsNativeError::typ().with_message(msg).into(),
         BuildError::Reference(msg) => JsNativeError::reference().with_message(msg).into(),
-        BuildError::Agent(e) => e.into_js(ctx),
+        BuildError::Agent(e) => crate::errors::SporeError::from(e).into_js(ctx),
     })?;
     let result = wrap(&id, entry, parent, ctx);
     if result.is_err() {

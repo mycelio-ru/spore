@@ -5,7 +5,7 @@ use std::sync::Arc;
 pub struct Request {
     pub require_approval: bool,
     pub limits: crate::limits::Overrides,
-    pub message: Arc<llm::Message>,
+    pub message: Arc<inference::llm::Message>,
     #[serde(with = "crate::json_field")]
     pub metadata: Value,
     pub priority: i32,

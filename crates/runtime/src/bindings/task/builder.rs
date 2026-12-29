@@ -12,7 +12,7 @@ struct Builder(#[unsafe_ignore_trace] Draft);
 #[derive(Default)]
 struct Draft {
     limits: agent::limits::Overrides,
-    message: Option<Arc<llm::Message>>,
+    message: Option<Arc<inference::llm::Message>>,
     metadata: Option<Value>,
     priority: i32,
     detached: bool,
@@ -209,7 +209,7 @@ pub(super) fn task(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<Js
                     let mut unique = std::collections::BTreeSet::new();
                     if ids
                         .iter()
-                        .any(|id| llm::function_name(id).is_err() || !unique.insert(id))
+                        .any(|id| inference::llm::function_name(id).is_err() || !unique.insert(id))
                     {
                         return Err(invalid("invalid or duplicate tool ID"));
                     }

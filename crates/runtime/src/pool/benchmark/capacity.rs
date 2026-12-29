@@ -64,25 +64,15 @@ fn memory(label: &str, count: usize, start: Instant) -> Result<bool> {
 async fn waiting_instances() -> Result<()> {
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("hold.js"), "hold();")?;
-    let config = toml::from_str::<ConfigFile>(
-        r#"
-        [runtime]
-        instance_threads=4
-        [[module]]
-        name="hold"
-        entrypoint="hold.js"
-        [[instance]]
-        id="workers"
-        module="hold"
-        [[instance.scheduler]]
-        min=1
-        max=10000
-    "#,
-    )?
-    .resolve(dir.path())?;
+    let mut config = crate::Settings::fixture(dir.path(), 4)?;
+    config.module("hold", "hold.js", Default::default());
+    config
+        .group("workers", "hold", Default::default())?
+        .scale
+        .max = 10000;
     let runtime = Runtime::new(config);
     let (_shutdown, stop) = watch::channel(false);
-    let mut prepared = runtime.prepare(stop).await?;
+    let mut prepared = runtime.bind(Default::default(), &stop).await?;
     let (tx, mut rx) = mpsc::unbounded_channel();
     prepared.resources.shared.probe = Some(Probe::Hold(tx));
     let group = &prepared.runtime.config.groups["workers"];

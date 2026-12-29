@@ -1,5 +1,5 @@
 use crate::Concurrency;
-use llm::{Message, Part};
+use inference::llm::{Message, Part};
 use serde::Deserialize;
 use std::{collections::BTreeSet, num::NonZeroUsize};
 
@@ -142,7 +142,7 @@ impl Window {
         entries: Vec<Entry>,
         options: &serde_json::Value,
         id: &str,
-        pending: &[llm::ToolCall],
+        pending: &[inference::llm::ToolCall],
     ) -> usize {
         if self.strategy == Strategy::Error {
             return usize::MAX;
@@ -259,7 +259,7 @@ mod tests {
     #[test]
     fn result_budget_fits_remaining_calls_after_removing_history() {
         let w = Settings::default().resolve(400.try_into().ok()).unwrap();
-        let calls = ["a", "second"].map(|id| llm::ToolCall {
+        let calls = ["a", "second"].map(|id| inference::llm::ToolCall {
             id: id.into(),
             name: "lookup".into(),
             arguments: Default::default(),
@@ -305,7 +305,7 @@ mod tests {
             (false, &["b", "other"], 4),
             (false, &["b", "b"], 4),
         ] {
-            let calls = ["a", "b"].map(|id| llm::ToolCall {
+            let calls = ["a", "b"].map(|id| inference::llm::ToolCall {
                 id: id.into(),
                 name: "lookup".into(),
                 arguments: Default::default(),

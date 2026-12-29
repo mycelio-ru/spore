@@ -4,7 +4,30 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+test-utils = []
+
 [dependencies]
-llm = { path = "../llm" }
+access.workspace = true
+base64.workspace = true
+database.workspace = true
+futures-util.workspace = true
+http.workspace = true
+inference.workspace = true
+jsonschema.workspace = true
+prometheus.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+volume.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+access = { workspace = true, features = ["test-utils"] }
+toml.workspace = true

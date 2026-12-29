@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use crate::Result;
 use ffmpeg_sidecar::command::FfmpegCommand;
 use std::{io::Write, time::Instant};
 
@@ -41,13 +41,12 @@ impl LiveInput {
         dimensions: (u32, u32),
         origin: Instant,
     ) -> Result<Self> {
-        let width = u16::try_from(dimensions.0).context("RTSP frame width exceeds IVF limit")?;
-        let height = u16::try_from(dimensions.1).context("RTSP frame height exceeds IVF limit")?;
+        let width = u16::try_from(dimensions.0).map_err(crate::Error::Width)?;
+        let height = u16::try_from(dimensions.1).map_err(crate::Error::Height)?;
         // FFmpeg reads each IVF packet into an AVPacket with a signed 32-bit size.
-        ensure!(
-            u64::from(width) * u64::from(height) * 3 <= i32::MAX as u64,
-            "RTSP frame too large"
-        );
+        if u64::from(width) * u64::from(height) * 3 > i32::MAX as u64 {
+            return Err(crate::Error::FrameTooLarge);
+        }
         let mut header = [0; 32];
         header[..4].copy_from_slice(b"DKIF");
         header[6..8].copy_from_slice(&32u16.to_le_bytes());
@@ -147,7 +146,10 @@ mod tests {
             .output()?;
         assert!(pts.status.success());
         assert_eq!(
-            String::from_utf8(pts.stdout)?.lines().collect::<Vec<_>>(),
+            String::from_utf8(pts.stdout)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
             ["0.000000", "0.040000", "0.200000", "1.240000"]
         );
         Ok(())

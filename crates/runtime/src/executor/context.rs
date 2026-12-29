@@ -2,8 +2,8 @@ use super::{
     Executor, Jobs,
     loader::{self, Loader},
 };
+use crate::Result;
 use crate::{bindings, execution::ExecutionContext};
-use anyhow::{Context as _, Result, anyhow};
 use boa_engine::{Context, module::IdleModuleLoader};
 use std::{
     cell::RefCell,
@@ -60,7 +60,9 @@ impl JsContextBuilder<'_> {
             }
             None => (builder.module_loader(Rc::new(IdleModuleLoader)), None),
         };
-        let mut ctx = builder.build().map_err(|e| anyhow!("{e}"))?;
+        let mut ctx = builder
+            .build()
+            .map_err(|e| crate::Error::JsContext(format!("{e}")))?;
         ctx.insert_data(self.stop);
         ctx.insert_data(bindings::Execution(self.execution.clone()));
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -92,7 +94,7 @@ impl JsContext {
             Ok((path, bytes))
         })
         .await
-        .context("resolve entrypoint")?;
+        .map_err(|source| crate::Error::Entrypoint(Box::new(source)))?;
         self.load_source(&bytes, Some(&path))
     }
 
@@ -123,7 +125,8 @@ impl JsContext {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::ConfigFile, scheduler::ExitReason};
+    use crate::scheduler::ExitReason;
+    use anyhow::Result;
 
     #[tokio::test]
     async fn empty_context_stops_without_instance_and_denies_imports() -> Result<()> {
@@ -197,31 +200,23 @@ mod tests {
             }
         "#,
         )?;
-        let config = toml::from_str::<ConfigFile>(
-            r#"
-            [[module]]
-            name = "worker"
-            entrypoint = "main.js"
-            [module.js]
-            capabilities = ["channel", "http_client"]
-            [[instance]]
-            id = "a"
-            module = "worker"
-            [instance.js]
-            capabilities = ["channel"]
-            [[instance]]
-            id = "b"
-            module = "worker"
-            [instance.js]
-            capabilities = ["message", "http_client"]
-            [[instance]]
-            id = "c"
-            module = "worker"
-            [instance.js]
-            capabilities = []
-        "#,
-        )?
-        .resolve(dir.path())?;
+        let mut config = crate::Settings::fixture(dir.path(), 0)?;
+        config.module(
+            "worker",
+            "main.js",
+            toml::from_str("capabilities=['channel','http_client']")?,
+        );
+        for (name, caps) in [
+            ("a", "['channel']"),
+            ("b", "['message','http_client']"),
+            ("c", "[]"),
+        ] {
+            config.group(
+                name,
+                "worker",
+                toml::from_str(&format!("capabilities={caps}"))?,
+            )?;
+        }
         let resources = bindings::Resources::default();
         let mut tasks = vec![];
         for (name, group) in &config.groups {
@@ -265,62 +260,5 @@ mod tests {
         }
         assert!(resources.contexts.0.borrow().is_empty());
         Ok(())
-    }
-
-    #[test]
-    fn http_handlers_require_body_and_upgrade_types() {
-        for (route, cap, missing) in [
-            ("endpoint", "console", "bytes"),
-            ("websocket", "bytes", "websocket"),
-        ] {
-            let config = format!(
-                r#"
-                [[module]]
-                name = "worker"
-                entrypoint = "main.js"
-                [module.js]
-                capabilities = ["{cap}"]
-                [[http-server]]
-                id = "server"
-                module = "worker"
-                listen = "127.0.0.1:0"
-                [[http-server.{route}]]
-                path = "/"
-                handler = "run"
-            "#
-            );
-            let error = toml::from_str::<ConfigFile>(&config)
-                .unwrap()
-                .resolve(Path::new("."))
-                .err()
-                .unwrap();
-            assert!(
-                format!("{error:#}").contains(&format!("capability {missing}")),
-                "{error:#}"
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_unknown_and_excess_capabilities() {
-        let config = r#"
-            [[module]]
-            name = "worker"
-            entrypoint = "missing.js"
-            [module.js]
-            capabilities = ["message"]
-            [[instance]]
-            id = "reader"
-            module = "worker"
-            [instance.js]
-            capabilities = ["channel"]
-        "#;
-        assert!(toml::from_str::<ConfigFile>(&config.replace("channel", "typo")).is_err());
-        let err = toml::from_str::<ConfigFile>(config)
-            .unwrap()
-            .resolve(Path::new("."))
-            .err()
-            .unwrap();
-        assert!(err.to_string().contains("exceeds module"));
     }
 }

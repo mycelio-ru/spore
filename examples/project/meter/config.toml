@@ -5,7 +5,7 @@ level = "info"
 id = "mic"
 device = "default"
 format = "F32"
-sample_rate_hz = 48_000
+sample_rate = "48kHz"
 channels = 1
 
 [[signal-processor]]

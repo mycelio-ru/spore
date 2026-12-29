@@ -37,9 +37,149 @@
 
 ## SporeError
 
-Ошибки runtime из таблицы наследуют `SporeError`, который наследует `Error`. Для выбора обработчика используйте `instanceof`, для различения причин — `code`. Поля `name`, `message`, `source`, `retryable`, `details` и необязательное `cause` описывают сбой. Текст сообщения может меняться.
+Ошибки Spore наследуют `SporeError` и встроенный `Error`. Для выбора обработчика используйте `instanceof`. Поле `name` содержит конкретный класс, `code` сохраняет строковый идентификатор. Поля `source`, `message`, `retryable`, `details` и необязательное `cause` описывают сбой. Класс определяется кодом даже при вызове через другую подсистему. Например, `DATABASE_TIMEOUT` всегда даёт `DatabaseTimeoutError`.
 
-| Класс | Код | Источник | Когда возникает |
+```js
+try {
+    await run();
+} catch (error) {
+    if (error instanceof ModelWorkerError) reportWorkerFailure(error);
+    else if (error instanceof ModelError) reportModelFailure(error);
+    else throw error;
+}
+```
+
+Журнал сохраняет имена конкретных классов каждого звена `cause`. При чтении записей прежнего формата Spore восстанавливает классы по кодам. Для неизвестного кода старой записи сохраняется прежний базовый класс. Неизвестный класс или несовпадение конкретного класса с кодом делает запись некорректной.
+
+### Коды и классы
+
+`A2AError`, `ArtifactError` и `RecoveryError` наследуют `AgentError`. Остальные базовые классы таблицы наследуют `SporeError`. Класс `ChannelClosedError` доступен при включённом API каналов. Коды событий и хуков могут передаваться как строки без создания исключения.
+
+| Код | Класс | Родитель |
+|---|---|---|
+| `A2A_CANCEL_UNSUPPORTED` | `A2ACancelUnsupportedError` | `A2AError` |
+| `A2A_FORK_UNSUPPORTED` | `A2AForkUnsupportedError` | `A2AError` |
+| `A2A_HTTP_ERROR` | `A2AHttpError` | `A2AError` |
+| `A2A_INVALID_RESPONSE` | `A2AInvalidResponseError` | `A2AError` |
+| `A2A_NOT_CANCELABLE` | `A2ANotCancelableError` | `A2AError` |
+| `A2A_NO_INTERFACE` | `A2ANoInterfaceError` | `A2AError` |
+| `A2A_REJECTED` | `A2ARejectedError` | `A2AError` |
+| `A2A_RPC_ERROR` | `A2ARpcError` | `A2AError` |
+| `A2A_SEND_UNKNOWN` | `A2ASendUnknownError` | `A2AError` |
+| `A2A_SHUTDOWN` | `A2AShutdownError` | `A2AError` |
+| `A2A_STREAM_INTERRUPTED` | `A2AStreamInterruptedError` | `A2AError` |
+| `A2A_TASK_FAILED` | `A2ATaskError` | `A2AError` |
+| `A2A_TRANSPORT_ERROR` | `A2ATransportError` | `A2AError` |
+| `A2A_UNSUPPORTED_PART` | `A2AUnsupportedPartError` | `A2AError` |
+| `A2A_UNSUPPORTED_STATE` | `A2AUnsupportedStateError` | `A2AError` |
+| `AGENT_ACCESS_DENIED` | `AgentAccessDeniedError` | `AgentError` |
+| `AGENT_BUSY` | `AgentBusyError` | `AgentError` |
+| `AGENT_DISPOSED` | `AgentDisposedError` | `AgentError` |
+| `AGENT_DRAINING` | `AgentDrainingError` | `AgentError` |
+| `AGENT_ID_IN_USE` | `AgentIdInUseError` | `AgentError` |
+| `AGENT_NOT_READY` | `AgentNotReadyError` | `AgentError` |
+| `AGENT_PERSISTENT` | `AgentPersistentError` | `AgentError` |
+| `AGENT_START_DENIED` | `AgentStartDeniedError` | `AgentError` |
+| `CONTEXT_BUSY` | `ContextBusyError` | `AgentError` |
+| `CONTEXT_OVERFLOW` | `ContextOverflowError` | `AgentError` |
+| `DELEGATE_ACCESS_DENIED` | `DelegateAccessDeniedError` | `AgentError` |
+| `DELEGATE_CANCELLED` | `DelegateCancelledError` | `AgentError` |
+| `EVENT_STREAM_OVERFLOW` | `EventStreamOverflowError` | `AgentError` |
+| `FORK_ACCESS_DENIED` | `ForkAccessDeniedError` | `AgentError` |
+| `FORK_CANCELLED` | `ForkCancelledError` | `AgentError` |
+| `INPUT_HANDLER_CANCELED` | `InputHandlerCanceledError` | `AgentError` |
+| `INPUT_HANDLER_FAILED` | `InputHandlerError` | `AgentError` |
+| `QUEUE_FULL` | `QueueFullError` | `AgentError` |
+| `RUN_ACCESS_DENIED` | `RunAccessDeniedError` | `AgentError` |
+| `RUN_CANCELLED` | `RunCancelledError` | `AgentError` |
+| `STEP_ACCESS_DENIED` | `StepAccessDeniedError` | `AgentError` |
+| `STEP_CANCELLED` | `StepCancelledError` | `AgentError` |
+| `STEP_LIMIT` | `StepLimitError` | `AgentError` |
+| `STORAGE_LIMIT` | `StorageLimitError` | `AgentError` |
+| `TASK_CLOSED` | `TaskClosedError` | `AgentError` |
+| `TASK_EXPIRED` | `TaskExpiredError` | `AgentError` |
+| `TASK_INVALID_STATE` | `TaskInvalidStateError` | `AgentError` |
+| `TASK_NOT_FOUND` | `TaskNotFoundError` | `AgentError` |
+| `TEMPORARY_AGENT_LIMIT` | `TemporaryAgentLimitError` | `AgentError` |
+| `TIME_LIMIT` | `TimeLimitError` | `AgentError` |
+| `TOKEN_LIMIT` | `TokenLimitError` | `AgentError` |
+| `TOOL_CALL_LIMIT` | `ToolCallLimitError` | `AgentError` |
+| `ARTIFACT_CORRUPT` | `ArtifactCorruptError` | `ArtifactError` |
+| `ARTIFACT_DELETED` | `ArtifactDeletedError` | `ArtifactError` |
+| `ARTIFACT_DELETE_FAILED` | `ArtifactDeleteError` | `ArtifactError` |
+| `ARTIFACT_INDEX_FAILED` | `ArtifactIndexError` | `ArtifactError` |
+| `ARTIFACT_INITIATOR_UNSUPPORTED` | `ArtifactInitiatorUnsupportedError` | `ArtifactError` |
+| `ARTIFACT_IN_USE` | `ArtifactInUseError` | `ArtifactError` |
+| `ARTIFACT_NOT_FOUND` | `ArtifactNotFoundError` | `ArtifactError` |
+| `ARTIFACT_NOT_TEXT` | `ArtifactNotTextError` | `ArtifactError` |
+| `ARTIFACT_READ_FAILED` | `ArtifactReadError` | `ArtifactError` |
+| `ARTIFACT_REMOTE_UNSUPPORTED` | `ArtifactRemoteUnsupportedError` | `ArtifactError` |
+| `ARTIFACT_TOO_LARGE` | `ArtifactTooLargeError` | `ArtifactError` |
+| `ARTIFACT_WRITE_FAILED` | `ArtifactWriteError` | `ArtifactError` |
+| `DATABASE_OUTCOME_UNKNOWN` | `DatabaseOutcomeUnknownError` | `DatabaseError` |
+| `DATABASE_READ_FAILED` | `DatabaseReadError` | `DatabaseError` |
+| `DATABASE_TIMEOUT` | `DatabaseTimeoutError` | `DatabaseError` |
+| `DATABASE_UNAVAILABLE` | `DatabaseUnavailableError` | `DatabaseError` |
+| `DATABASE_WRITE_FAILED` | `DatabaseWriteError` | `DatabaseError` |
+| `ACCESS_DENIED` | `AccessDeniedError` | `SporeError` |
+| `CHANNEL_CLOSED` | `ChannelClosedError` | `SporeError` |
+| `HOOK_DENIED` | `HookDeniedError` | `SporeError` |
+| `JS_PENDING_LIMIT` | `JsPendingLimitError` | `JsError` |
+| `JS_TIMER_LIMIT` | `JsTimerLimitError` | `JsError` |
+| `MEMORY_ENTRY_LIMIT` | `MemoryEntryLimitError` | `MemoryError` |
+| `MEMORY_ENTRY_NOT_FOUND` | `MemoryEntryNotFoundError` | `MemoryError` |
+| `MEMORY_ENTRY_PINNED` | `MemoryEntryPinnedError` | `MemoryError` |
+| `MEMORY_ENTRY_TOO_LARGE` | `MemoryEntryTooLargeError` | `MemoryError` |
+| `MEMORY_EXTRACTION_SKIPPED` | `MemoryExtractionSkippedError` | `MemoryError` |
+| `MEMORY_EXTRACTION_TIMEOUT` | `MemoryExtractionTimeoutError` | `MemoryError` |
+| `MEMORY_INVALID_SOURCE` | `MemoryInvalidSourceError` | `MemoryError` |
+| `MEMORY_LOCAL_LINK_UNSUPPORTED` | `MemoryLocalLinkUnsupportedError` | `MemoryError` |
+| `MEMORY_RELATION_CYCLE` | `MemoryRelationCycleError` | `MemoryError` |
+| `MEMORY_RELATION_NOT_FOUND` | `MemoryRelationNotFoundError` | `MemoryError` |
+| `MEMORY_SEARCH_UNAVAILABLE` | `MemorySearchUnavailableError` | `MemoryError` |
+| `MEMORY_STORAGE_LIMIT` | `MemoryStorageLimitError` | `MemoryError` |
+| `MEMORY_VERSION_CONFLICT` | `MemoryVersionConflictError` | `MemoryError` |
+| `MODEL_ACCESS_DENIED` | `ModelAccessDeniedError` | `ModelError` |
+| `MODEL_AUTH_FAILED` | `ModelAuthError` | `ModelError` |
+| `MODEL_CANCELLED` | `ModelCancelledError` | `ModelError` |
+| `MODEL_EMBEDDING_DIMENSION_MISMATCH` | `ModelEmbeddingDimensionMismatchError` | `ModelError` |
+| `MODEL_INVALID_INPUT` | `ModelInvalidInputError` | `ModelError` |
+| `MODEL_INVALID_JSON` | `ModelInvalidJsonError` | `ModelError` |
+| `MODEL_INVALID_REQUEST` | `ModelInvalidRequestError` | `ModelError` |
+| `MODEL_INVALID_RESPONSE` | `ModelInvalidResponseError` | `ModelError` |
+| `MODEL_NOT_FOUND` | `ModelNotFoundError` | `ModelError` |
+| `MODEL_QUEUE_FULL` | `ModelQueueFullError` | `ModelError` |
+| `MODEL_RATE_LIMIT` | `ModelRateLimitError` | `ModelError` |
+| `MODEL_REFUSAL` | `ModelRefusalError` | `ModelError` |
+| `MODEL_REQUEST_FAILED` | `ModelRequestError` | `ModelError` |
+| `MODEL_RUN_FAILED` | `ModelRunError` | `ModelError` |
+| `MODEL_SCHEMA_VIOLATION` | `ModelSchemaViolationError` | `ModelError` |
+| `MODEL_STREAM_INTERRUPTED` | `ModelStreamInterruptedError` | `ModelError` |
+| `MODEL_TIMEOUT` | `ModelTimeoutError` | `ModelError` |
+| `MODEL_UNAVAILABLE` | `ModelUnavailableError` | `ModelError` |
+| `MODEL_UNSUPPORTED` | `ModelUnsupportedError` | `ModelError` |
+| `MODEL_WORKER_FAILED` | `ModelWorkerError` | `ModelError` |
+| `RECOVERY_FAILED` | `RecoveryFailedError` | `RecoveryError` |
+| `RECOVERY_INITIATOR_UNSUPPORTED` | `RecoveryInitiatorUnsupportedError` | `RecoveryError` |
+| `RECOVERY_UNSUPPORTED` | `RecoveryUnsupportedError` | `RecoveryError` |
+| `RECOVERY_WRITE_FAILED` | `RecoveryWriteError` | `RecoveryError` |
+| `HTTP_MODULE_TIMEOUT` | `HttpModuleTimeoutError` | `TimeoutError` |
+| `HTTP_TIMEOUT` | `HttpTimeoutError` | `TimeoutError` |
+| `JS_EXECUTION_TIMEOUT` | `JsExecutionTimeoutError` | `TimeoutError` |
+| `TASK_WAIT_TIMEOUT` | `TaskWaitTimeoutError` | `TimeoutError` |
+| `TOOL_ACCESS_DENIED` | `ToolAccessDeniedError` | `ToolError` |
+| `TOOL_CANCELLED` | `ToolCancelledError` | `ToolError` |
+| `TOOL_EXECUTION_FAILED` | `ToolExecutionError` | `ToolError` |
+| `TOOL_INVALID_ARGUMENTS` | `ToolInvalidArgumentsError` | `ToolError` |
+| `TOOL_INVALID_RESULT` | `ToolInvalidResultError` | `ToolError` |
+| `TOOL_RESULT_TOO_LARGE` | `ToolResultTooLargeError` | `ToolError` |
+| `TOOL_TIMEOUT` | `ToolTimeoutError` | `ToolError` |
+| `TOOL_UNAVAILABLE` | `ToolUnavailableError` | `ToolError` |
+| `UNKNOWN_TOOL_RESULT` | `UnknownToolResultError` | `ToolError` |
+
+### Условия возникновения
+
+| Базовый или специальный класс | Код | Источник | Когда возникает |
 |---|---|---|---|
 | `AccessDeniedError` | `ACCESS_DENIED` | `access` | Отказ при проверке права. Сведения о закрытом ресурсе отсутствуют |
 | `ChannelClosedError` | `CHANNEL_CLOSED` | `channel` | Чтение исчерпанного закрытого канала или запись в закрытый канал |
@@ -214,7 +354,7 @@ const text = Metric.encode(await registry.gather(), "text");
 
 Семейство содержит `{name, help, type, metrics}`. Каждый образец содержит `labels` и опциональный `timestampMs`. Для `counter`, `gauge` и `untyped` значение хранится в `value`. У `histogram` есть `count`, `sum`, `buckets: [{upperBound, cumulativeCount}]`, у `summary` — `count`, `sum`, `quantiles: [{quantile, value}]`. JS-коллектор может вернуть любой из пяти типов.
 
-`Metric.capabilities()` возвращает четыре булевых поля. `protobuf` соответствует Cargo feature `metrics-protobuf`, `push` — `metrics-push`, `process` и `coarseTimer` требуют Linux и соответствующей feature `process` или `coarse-timer`.
+`Metric.capabilities()` возвращает четыре булевых поля. `protobuf` и `push` всегда равны `true`. Поля `process` и `coarseTimer` равны `true` только на Linux. Эти значения показывают поддержку операций. Без [`[system.metrics.push]`](config.md#метрики-и-экспорт) вызов `registry.push()` отклоняет Promise.
 
 `[system.metrics] enabled = true` включает HTTP на `127.0.0.1:9091`. `GET /metrics` отдаёт `system`, `GET /metrics?registry=va` — только `va`. Неизвестный или закрытый для экспорта реестр даёт HTTP 404, пустой или повторный параметр `registry` — 400. При ошибке JS-коллектора HTTP отдаёт доступные семейства и число пропущенных коллекторов в `spore_scrape_collector_errors`. При выключенном HTTP остаются доступны прикладные метрики и явные привязки встроенных измерений. [Пример с двумя реестрами](../examples/project/metrics/README.md) · [Настройки и семейства метрик](ai/metrics.md)
 
@@ -232,7 +372,7 @@ const text = Metric.encode(await registry.gather(), "text");
 
 `Database.get(id)` видит только прикладные подключения из `[[database]]`. [Системная сессия проекта](ai/memory.md#хранение-в-surrealdb) из `[runtime.database]` не имеет JS-идентификатора. Имя физической базы `main` не резервирует одноимённый ID. При старте runtime применяет [миграции схемы агентов и памяти](ai/memory.md#миграции) только через системную сессию.
 
-Рантайм открывает одну сессию внешней SurrealDB на каждый ID из `[[database]]` до запуска инстансов. Повторный `Database.get(id)` из любого инстанса использует эту сессию, включая выбранную базу, авторизацию и переменные. Для независимой работы на том же соединении используйте `await db.forkSession()`. Синхронный поиск неизвестного ID выбрасывает `ReferenceError`. [Реестр](../crates/runtime/src/databases.rs) · [Конфигурация](../examples/project/database/config.toml)
+Рантайм открывает одну сессию внешней SurrealDB на каждый ID из `[[database]]` до запуска инстансов. Повторный `Database.get(id)` из любого инстанса использует эту сессию, включая выбранную базу, авторизацию и переменные. Для независимой работы на том же соединении используйте `await db.forkSession()`. Синхронный поиск неизвестного ID выбрасывает `ReferenceError`. [Реестр](../crates/agent/src/databases.rs) · [Конфигурация](../examples/project/database/config.toml)
 
 ```js
 const db = Database.get("vehicles")
@@ -350,7 +490,7 @@ export async function sendReady() {
 
 `client.request(url, options = {})` по умолчанию выполняет GET. Опции `method`, `headers`, `query`, `json` и `body` относятся к одному вызову. Заголовки вызова заменяют одноимённые значения из конфига. Для `query` подходят объект строк и массив пар, например `[["tag", "a"], ["tag", "b"]]`. Они добавляются к параметрам URL. Форматы `json` и `body` такие же, как у ответа обработчика.
 
-Promise возвращает `status`, `ok`, `headers`, `body: Bytes` и синхронные методы `text()`, `json()`. Свойство `ok` истинно для 2xx. При 3xx клиент возвращает ответ с `Location`, при 4xx и 5xx статус и тело также доступны модулю. Сетевой сбой, ошибка TLS, превышение `timeout_ms` или `max_response_bytes` отклоняют Promise.
+Promise возвращает `status`, `ok`, `headers`, `body: Bytes` и синхронные методы `text()`, `json()`. Свойство `ok` истинно для 2xx. При 3xx клиент возвращает ответ с `Location`, при 4xx и 5xx статус и тело также доступны модулю. Сетевой сбой, ошибка TLS, превышение `timeout` или `max_response_size` отклоняют Promise.
 
 ### WebSocket-сессия
 
@@ -382,7 +522,7 @@ try {
 }
 ```
 
-HTTP-таймаут ограничивает рукопожатие. Для открытых входящих соединений действуют отдельная квота `max_sessions` и лимит одного сообщения `max_message_bytes`. Для исходящей сессии размер сообщения в обоих направлениях ограничен настройкой клиента `max_response_bytes`.
+HTTP-таймаут ограничивает рукопожатие. Для открытых входящих соединений действуют отдельная квота `max_sessions` и лимит одного сообщения `max_message_size`. Для исходящей сессии размер сообщения в обоих направлениях ограничен настройкой клиента `max_response_size`.
 
 ## Grabber и Recorder
 
@@ -516,7 +656,7 @@ instruction = "Запоминай только устойчивые предпо
 
 [memory.extraction.limits]
 max_tokens = 4096
-timeout_ms = 30000
+timeout = "30s"
 max_concurrent_tasks = 1
 ```
 
@@ -711,15 +851,15 @@ console.log(saved.source.messageId, saved.artifacts[0].version);
 id = "notes"
 [memory.limits]
 max_entries = 100000
-max_entry_bytes = 65536
-max_storage_bytes = 1073741824
+max_entry_size = "64KiB"
+max_storage_size = "1GiB"
 ```
 
 | Лимит | Что учитывается | Код ошибки |
 |---|---|---|
 | `max_entries` | Число записей, включая закреплённые | `MEMORY_ENTRY_LIMIT` |
-| `max_entry_bytes` | Размер одной версии с метаданными, источником и ссылками на артефакты | `MEMORY_ENTRY_TOO_LARGE` |
-| `max_storage_bytes` | Суммарный размер всех версий, включая историю | `MEMORY_STORAGE_LIMIT` |
+| `max_entry_size` | Размер одной версии с метаданными, источником и ссылками на артефакты | `MEMORY_ENTRY_TOO_LARGE` |
+| `max_storage_size` | Суммарный размер всех версий, включая историю | `MEMORY_STORAGE_LIMIT` |
 
 Размер измеряется в байтах UTF-8 [JSON-представления данных версии](ai/memory.md#забывание-и-удаление). Обновление и восстановление добавляют новую версию. Снимок наследует лимиты и расходует собственную квоту.
 
@@ -934,7 +1074,7 @@ export function report(event) {
 
 Неизменяемый снимок содержит `id`, `name`, `phase`, `timestamp`, `executionId`, `subject`, `metadata`, `agent.id`, `agent.temporary`, `agent.parentId` (`null` для самостоятельного агента) и `model.id`. При освобождении добавляются `ready` и `reason`. Значения `dispose`, `instanceExit` и `shutdown` обозначают явное освобождение, выход инстанса и остановку runtime соответственно.
 
-[Запуск](../crates/runtime/src/agents/startup.rs) · [Освобождение](../crates/runtime/src/agents/lifecycle.rs) · [Интеграционные тесты](../crates/runtime/tests/tasks.rs)
+[Запуск](../crates/agent/src/registry/startup.rs) · [Освобождение](../crates/agent/src/registry/lifecycle.rs) · [Интеграционные тесты](../crates/server/tests/tasks.rs)
 
 ### Хуки создания субагента
 
@@ -1243,8 +1383,8 @@ ttl = "30d"
 ```
 
 - `max_versions` ограничивает число версий одного имени в контексте, `max_count` — число версий владельца во всех его контекстах. Оба значения должны быть положительными целыми. При публикации Spore сохраняет самые новые версии, которые укладываются в оба ограничения.
-- `ttl` задаёт срок от публикации каждой версии. Укажите положительное целое число с единицей `ms`, `s`, `m`, `h` или `d`. Примерно раз в секунду Spore проверяет все заданные ограничения, даже если новых публикаций нет.
-- Закреплённые версии, результаты незавершённых задач и версии, которые сейчас читаются или копируются при восстановлении, могут оставаться сверх лимитов. Они занимают место в `max_storage_bytes`. Квота проверяется до записи, поэтому для публикации новой версии нужно свободное место ещё до очистки.
+- `ttl` задаёт срок от публикации каждой версии. Укажите положительную длительность с единицей `ms`, `s`, `m`, `h` или `d`. Примерно раз в секунду Spore проверяет все заданные ограничения, даже если новых публикаций нет.
+- Закреплённые версии, результаты незавершённых задач и версии, которые сейчас читаются или копируются при восстановлении, могут оставаться сверх лимитов. Они занимают место в `max_storage_size`. Квота проверяется до записи, поэтому для публикации новой версии нужно свободное место ещё до очистки.
 
 ```js
 const report = context.artifacts.get("report.pdf");
@@ -1408,7 +1548,7 @@ const prefix = await answer.read({offset: 0, length: 64});
 
 При потере ответа на `CancelTask` клиент сверяет состояние через `GetTask`. Если задача осталась активной, опрос продолжается. При отмене локального родителя проверяйте `cancelStatus` у каждой удалённой подзадачи отдельно. Родитель может завершиться раньше. Истечение локального срока и остановка runtime не гарантируют отмену на сервере.
 
-[Клиент A2A](../crates/runtime/src/agents/a2a.rs) · [Интеграционные тесты](../crates/runtime/tests/tasks.rs)
+[Клиент A2A](../crates/agent/src/registry/a2a.rs) · [Интеграционные тесты](../crates/server/tests/tasks.rs)
 
 ### Публикация агента по A2A
 
@@ -1520,7 +1660,7 @@ card_url = "http://127.0.0.1:8080/.well-known/agent-card.json"
 http_client = "warehouse_http"
 ```
 
-[Сервер A2A](../crates/runtime/src/agents/a2a/server.rs) · [Проверка двух экземпляров Spore](../crates/server/src/http/a2a_tests.rs)
+[Сервер A2A](../crates/agent/src/registry/a2a/server.rs) · [Проверка двух экземпляров Spore](../crates/server/tests/http/a2a_tests.rs)
 
 #### Приём вложений по A2A
 
@@ -1555,7 +1695,7 @@ token = "replace-with-secret"
 - Вложения допустимы только при создании задачи. Для ответа на уточнение с `taskId` отправляйте текст. Текст задания обязателен.
 - Для [`data`](#структурированные-данные-a2a) разрешите `application/json` в `artifact_input_modes`. При отсутствии `filename` сервер использует `data.json`. Каждая часть создаёт отдельную входную версию. Имя должно быть простым, без пути.
 - Для передачи точных байтов файла нужна одна часть `raw` с Base64 и простым именем `filename` без пути. Если `mediaType` отсутствует, проверяется разрешение на `application/octet-stream`. Сервер проверяет объявленный тип и формат передачи. Содержимое конкретного формата проверяет прикладной код.
-- Права на запуск проверяются до обработки файлов. Суммарный размер декодированных вложений ограничен `max_artifact_bytes`. Файлы занимают место в `max_storage_bytes` владельца до завершения задачи и освобождения читателей. При недопустимой части или нехватке места сервер отвечает `-32005` без регистрации задачи. Лимит тела HTTP-запроса действует на весь JSON с Base64.
+- Права на запуск проверяются до обработки файлов. Суммарный размер декодированных вложений ограничен `max_artifact_size`. Файлы занимают место в `max_storage_size` владельца до завершения задачи и освобождения читателей. При недопустимой части или нехватке места сервер отвечает `-32005` без регистрации задачи. Лимит тела HTTP-запроса действует на весь JSON с Base64.
 - Файлы доступны только как [входы задачи](#входные-артефакты-задачи). Для чтения из модели явно подключите `artifact_list` и `artifact_read` и выдайте необходимые права. Селектор первого файла в примере — `{"artifact":"items.json","version":0,"input":true}`. Номера одноимённых файлов назначаются с нуля в порядке передачи. Байты можно читать из [локального инструмента](#чтение-артефакта-из-локального-инструмента). Вложения не публикуются в контексте, результатах или снимках A2A. Результат вызова инструмента может попасть в историю и ответ модели.
 - При повторе `messageId` сервер сверяет текст, порядок файлов, имена, типы и содержимое. Во время выполнения входы хранятся в памяти. При включённом [журнале](#журнал-незавершённых-вызовов) контрольная точка продолжаемой задачи содержит и байты, и локальные ID входов. После успешной записи конечного состояния для сверки остаётся контрольная сумма набора. Защитите доступ к журналу.
 
@@ -1587,7 +1727,7 @@ token = "replace-with-secret"
 2. Если в ответе вернулся номер `0`, вызов `artifact_publish` с аргументами `{"artifact":"items.json","version":0}` выбирает именно эту версию и возвращает `{"published":true,"version":0}`. В журнале появляется событие `artifact` с `action: "published"`. Повторный выбор той же версии не дублирует файл. Новая версия с тем же именем не заменяет выбранную.
 3. Только при `TASK_STATE_COMPLETED` сервер добавляет выбранные версии в порядке выбора после `answer.txt`. Для каждой версии он выдаёт одну часть с полями `filename`, `mediaType` и содержимым в `raw` (Base64) или [`data`](#структурированные-данные-a2a). Для крупных файлов можно включить [выдачу ссылки](#защищённые-ссылки-a2a). Служебные метаданные и путь тома остаются локальными. Клиент Spore сохраняет файл как [собственную версию](#версии-артефактов-a2a).
 
-**Отбор файлов.** Инструмент доступен владельцу входящей задачи A2A. Выбор ограничен результатами этой задачи. Входы и результаты других задач недоступны. Имена с разделителями пути и имя `answer.txt` запрещены. Суммарный размер выбранных файлов до кодирования ограничен `max_artifact_bytes`. При превышении инструмент возвращает `STORAGE_LIMIT`. Ограничения на тип или имя дают `A2A_UNSUPPORTED_PART`.
+**Отбор файлов.** Инструмент доступен владельцу входящей задачи A2A. Выбор ограничен результатами этой задачи. Входы и результаты других задач недоступны. Имена с разделителями пути и имя `answer.txt` запрещены. Суммарный размер выбранных файлов до кодирования ограничен `max_artifact_size`. При превышении инструмент возвращает `STORAGE_LIMIT`. Ограничения на тип или имя дают `A2A_UNSUPPORTED_PART`.
 
 **Согласование формата.** Карточка объявляет `text/plain` и дополнительные типы из `artifact_output_modes` в `defaultOutputModes`. Клиент может сузить список через `params.configuration.acceptedOutputModes`, например `["text/plain","application/json"]`. Серверу нужна поддержка текста. Непустой список без `text/plain`, `text/*` или `*/*` даёт `-32005`. Если разрешённых типов файлов не осталось, модель не получает `artifact_publish`. При выдаче через другой маршрут учитываются и первоначальные ограничения задачи, и настройки этого маршрута.
 
@@ -1595,11 +1735,11 @@ token = "replace-with-secret"
 
 #### Защищённые ссылки A2A
 
-Чтобы выдавать крупные файлы отдельно от JSON-RPC и SSE, задайте `artifact_inline_bytes` в [публикации агента](#публикация-результатов-по-a2a). Например, для JSON-отчётов объёмом свыше 1 МиБ добавьте в `[[agent.expose]]` две настройки.
+Чтобы выдавать крупные файлы отдельно от JSON-RPC и SSE, задайте `artifact_inline_size` в [публикации агента](#публикация-результатов-по-a2a). Например, для JSON-отчётов объёмом свыше 1 МиБ добавьте в `[[agent.expose]]` две настройки.
 
 ```toml
 artifact_output_modes = ["application/json"]
-artifact_inline_bytes = 1048576
+artifact_inline_size = "1MiB"
 ```
 
 Порог относится к размеру каждой выбранной через `artifact_publish` версии до кодирования. При точном совпадении с порогом содержимое остаётся в ответе. Ноль включает ссылки для всех непустых файлов. Без настройки сервер передаёт содержимое в ответе. Итоговый текст `answer.txt` всегда остаётся в ответе.
@@ -1608,7 +1748,7 @@ artifact_inline_bytes = 1048576
 - Для получения файла выполните `GET` по ссылке с заголовком `Authorization: Bearer <token>` инициатора задачи. Нужны право `view` и доступ к исходной задаче. Отсутствие действительного токена даёт HTTP 401, отсутствие `view` даёт 403. Чужая задача, устаревшая ссылка и удалённая версия дают 404. При ошибке чтения или проверки SHA-256 сервер возвращает 500.
 - Ссылка действует пять минут с момента выдачи в рамках одной публикации. Повторный `GetTask` в этот период возвращает ту же ссылку без продления срока. После истечения срока или перезапуска запросите `GetTask` заново. Для этого задача и версия должны оставаться доступными.
 - Клиент Spore автоматически скачивает результат через HTTP-клиент агента, только если ссылка имеет формат Spore и совпадают схема, хост, порт, путь RPC, `taskId` и `artifactId`. Редиректы и сторонние хранилища не поддерживаются. Входные ссылки в `SendMessage` сервер не загружает.
-- Сумма скачанных по ссылкам байтов ограничена `maxArtifactBytes` задачи. Для каждого ответа действует также `max_response_bytes` HTTP-клиента. Spore проверяет HTTP-статус и MIME-тип. При ошибке скачивания клиент отклоняет весь набор результатов. После успеха читайте локальную копию через `task.artifacts`, как для встроенных данных. Ссылка не включается в журнал задачи.
+- Сумма скачанных по ссылкам байтов ограничена `maxArtifactBytes` задачи. Для каждого ответа действует также `max_response_size` HTTP-клиента. Spore проверяет HTTP-статус и MIME-тип. При ошибке скачивания клиент отклоняет весь набор результатов. После успеха читайте локальную копию через `task.artifacts`, как для встроенных данных. Ссылка не включается в журнал задачи.
 - Передача отдельным запросом уменьшает размер сообщения. Сервер и клиент всё ещё буферизуют файл целиком. Лимиты размера артефактов и хранилища сохраняются.
 
 ### Хуки делегирования
@@ -1640,7 +1780,7 @@ export function reportDelegate(event) {
 
 `agent.run(task)` синхронно проверяет зарегистрированную задачу владельца и возвращает тот же объект. При приёме runtime назначает `executorId` и меняет `created` на `submitted`. При отказе очереди проверяйте `task.status` и `task.error.code`. Повторный запуск отклоняется с `TASK_INVALID_STATE`. Параметры из `build()` нужно сначала зарегистрировать через `create()`.
 
-При наличии свободного места [нативный цикл](../crates/runtime/src/agents/runner.rs) переводит задачу в `working`, собирает запрос и вызывает модель. **Запуск задачи может расходовать квоту провайдера и вызывать инструменты.** Цикл обрабатывает вызовы последовательно, передаёт результаты модели и повторяет шаг до итогового ответа или остановки. Подписка на события необязательна.
+При наличии свободного места [нативный цикл](../crates/agent/src/registry/runner.rs) переводит задачу в `working`, собирает запрос и вызывает модель. **Запуск задачи может расходовать квоту провайдера и вызывать инструменты.** Цикл обрабатывает вызовы последовательно, передаёт результаты модели и повторяет шаг до итогового ответа или остановки. Подписка на события необязательна.
 
 ```js
 const agent = Agent.get("stock_assistant");
@@ -1653,7 +1793,7 @@ if (task.status === "completed") console.log(task.result.message.content);
 else console.log(task.status, task.error?.code);
 ```
 
-`modelStart` и `usage` связаны через `requestId`. Событие `usage` содержит `modelId`, длительность попытки `durationMs` и расход токенов. Если провайдер не сообщил расход, в том числе при ошибке или отмене, неизвестные счётчики равны `null`, а `incomplete` равно `true`. После восстановления прерванной попытки из журнала её `durationMs` равно `null`. События `toolCall` и `toolResult` содержат также `callId` runtime и `toolCallId` модели. При `stream = true` в секции модели агент передаёт фрагменты текста живым подписчикам через [события задачи](#события-задачи). [Пример с конфигурацией и кодом](../examples/project/llm/README.md#агентский-цикл) проверяет остаток A-17 через обработчик `checkStock`. [Сквозной тест](../crates/runtime/tests/chat.rs) запускает его на локальном HTTP-сервере.
+`modelStart` и `usage` связаны через `requestId`. Событие `usage` содержит `modelId`, длительность попытки `durationMs` и расход токенов. Если провайдер не сообщил расход, в том числе при ошибке или отмене, неизвестные счётчики равны `null`, а `incomplete` равно `true`. После восстановления прерванной попытки из журнала её `durationMs` равно `null`. События `toolCall` и `toolResult` содержат также `callId` runtime и `toolCallId` модели. При `stream = true` в секции модели агент передаёт фрагменты текста живым подписчикам через [события задачи](#события-задачи). [Пример с конфигурацией и кодом](../examples/project/llm/README.md#агентский-цикл) проверяет остаток A-17 через обработчик `checkStock`. [Сквозной тест](../crates/server/tests/chat.rs) запускает его на локальном HTTP-сервере.
 
 Исключение JS-обработчика возвращается модели в `toolResult` как `{"error":{"code":"TOOL_EXECUTION_FAILED"}}` без текста исключения. Если выполнение уже началось и исход неизвестен, в журнале появляется `toolResultUnknown` с именем инструмента, идентификаторами вызова и номером попытки. Аргументы в этом событии не дублируются. Автоматического повтора нет. При таймауте инструмента во время исполнения или невозможности представить ответ в JSON задача завершается с `UNKNOWN_TOOL_RESULT`. При отмене задачи сохраняется статус `canceled`, при исчерпании бюджета — код соответствующего лимита. Отмена в очереди до начала исполнения не создаёт `toolResultUnknown`.
 
@@ -1679,7 +1819,7 @@ await task.cancel();
 | `await approval.approve()`, `await approval.reject(reason)` | `approve` | [Решение по одному вызову](#подтверждение-вызова-инструмента) из `approvalRequired`. |
 | `await task.cancel()` | `manage` | Инициирует отмену задачи и её незавершённых потомков. Для [удалённой задачи](#отмена-удалённой-задачи) проверьте `cancelStatus`. Уже принятый конечный статус сохраняется. |
 
-Переходы `working`, `inputRequired`, `approvalRequired` и `expired` проверяются через [внутренние команды runtime](../crates/runtime/src/agents/events.rs). JS не может задавать их напрямую. Для сохранения контрольных точек включите [журнал на Volume](#журнал-незавершённых-вызовов).
+Переходы `working`, `inputRequired`, `approvalRequired` и `expired` проверяются через [внутренние команды реестра](../crates/agent/src/registry/events.rs). JS не может задавать их напрямую. Для сохранения контрольных точек включите [журнал на Volume](#журнал-незавершённых-вызовов).
 
 ### Журнал незавершённых вызовов
 
@@ -1822,8 +1962,8 @@ mode = "external"
 endpoint = "ws://127.0.0.1:8000"
 namespace = "spore"
 database = "agent_history"
-username_env = "SPORE_HISTORY_USER"
-password_env = "SPORE_HISTORY_PASSWORD"
+username = "${SPORE_HISTORY_USER}"
+password = "${SPORE_HISTORY_PASSWORD}"
 
 [[agent]]
 id = "stock_assistant"
@@ -1850,7 +1990,7 @@ ttl = "24h"
 max_count = 1000
 ```
 
-- `ttl` принимает положительное целое число с единицей `ms`, `s`, `m`, `h` или `d`. Срок идёт с момента завершения последней задачи в дереве и включает простой проекта.
+- `ttl` принимает положительную длительность с единицей `ms`, `s`, `m`, `h` или `d`. Срок идёт с момента завершения последней задачи в дереве и включает простой проекта.
 - `max_count` принимает положительное целое число. Spore оставляет самые недавно завершённые деревья, считая каждую задачу и подзадачу. Если лимит проходит внутри дерева, оно сохраняется целиком. Например, при `max_count = 1` последняя задача с двумя подзадачами занимает три места. При одинаковом времени завершения порядок задают время создания и ID корня.
 - Пока хотя бы одна задача дерева не завершена, всё дерево защищено и не расходует этот лимит. Это касается и черновиков `created`, пауз, ожиданий ввода и подтверждения.
 - Лимит общий для всех контекстов и инициаторов одного владельца. При делегировании учитывается владелец задачи. Агенты, созданные через `fork()` и `Agent.builder().from(source)`, наследуют настройки и получают отдельные счётчики.
@@ -1922,7 +2062,7 @@ destructive = true
 
 ### Большие результаты инструментов и artifact_read
 
-Если результат инструмента превышает `max_tool_result_bytes`, агентский цикл сохраняет оригинал в `task.artifacts`. При стратегии `truncate` Spore также учитывает, сколько байтов поместится в окно модели после исключения необязательной истории. Для остальных вызовов того же шага остаётся место под короткие ответы. При стратегии `error` действует лимит байтов, а переполнение окна по-прежнему завершает задачу с `CONTEXT_OVERFLOW`.
+Если результат инструмента превышает `max_tool_result_size`, агентский цикл сохраняет оригинал в `task.artifacts`. При стратегии `truncate` Spore также учитывает, сколько байтов поместится в окно модели после исключения необязательной истории. Для остальных вызовов того же шага остаётся место под короткие ответы. При стратегии `error` действует лимит байтов, а переполнение окна по-прежнему завершает задачу с `CONTEXT_OVERFLOW`.
 
 Строка сохраняется в UTF-8 как `text/plain`, остальные значения — как `application/json`. В `metadata.callId` записывается ID вызова Spore. Модель получает ответ с прежним `tool_call_id`. В этом ответе и в `toolResult.data.result` вместо большого значения будет объект со ссылкой на версию. Вот пример для JSON размером 5 МиБ.
 
@@ -1951,7 +2091,7 @@ instruction = "Если результат query сокращён, прочит�
 tools = ["query", "artifact_read"]
 
 [agent.limits]
-max_tool_result_bytes = 16384
+max_tool_result_size = "16KiB"
 ```
 
 В режиме `strict` инициатору и агенту нужны `view` и `call` на `artifact_read`. Внутри агентского цикла инструмент читает результаты текущей задачи и версии, явно переданные через [`setArtifacts()`](#входные-артефакты-задачи). Эти границы сохраняются при делегировании. Применяются `setTools()`, хуки, подтверждения и лимит вызовов. Имя зарезервировано, объявлять `[[tool]]` для него не нужно.
@@ -1970,7 +2110,7 @@ max_tool_result_bytes = 16384
 
 - Несуществующая или чужая версия даёт `ARTIFACT_NOT_FOUND`, нетекстовый формат — `ARTIFACT_NOT_TEXT`, смещение за пределами файла или внутри символа — `TOOL_INVALID_ARGUMENTS`.
 - Лимит размера ответа не меняет прямой вызов `Tool.get(id).call()`. Хук `afterTool` получает результат до сокращения с обычной проверкой `sensitive`.
-- Оригинал учитывается в `max_artifact_bytes` и `max_storage_bytes`. При превышении квоты задача завершается с `STORAGE_LIMIT`, ссылка не публикуется.
+- Оригинал учитывается в `max_artifact_size` и `max_storage_size`. При превышении квоты задача завершается с `STORAGE_LIMIT`, ссылка не публикуется.
 - Слишком большой результат инструмента с `sensitive = true` не сохраняется. Модель получает `TOOL_RESULT_TOO_LARGE` без содержимого. Ответ самого `artifact_read` не создаёт ещё одну версию.
 
 ### Уточнение через request_input
@@ -1985,7 +2125,7 @@ instruction = "Если склад неизвестен, уточни его ч�
 tools = ["request_input"]
 
 [agent.limits]
-input_timeout_ms = 60000
+input_timeout = "60s"
 ```
 
 В режиме `strict` агенту и инициатору нужны права `view` и `call` на инструмент `request_input`. Инициатору примера нужны также `view`, `run` и `send` на агента, самому агенту — `run` на модель. Ограничения `Task.builder().setTools()` действуют и на встроенный инструмент.
@@ -2007,7 +2147,7 @@ console.log(task.status);
 
 Только вызов функции открывает вопрос. Данные события содержат `question`, необязательные `options`, `requestId`, `callId`, `toolCallId` и `expiresAt` в миллисекундах Unix. Варианты служат подсказками. Можно ответить строкой или массивом текстовых частей. Передавайте `callId` для защиты от запоздавшего ответа. Без него `send()` отвечает на текущий вопрос. Несовпадение ID или отсутствие открытого вопроса даёт `TASK_INVALID_STATE`.
 
-Пока задача ждёт, слот свободен и её активное время не расходуется. Каждый вопрос получает собственный срок. При его истечении задача переходит в `expired` с кодом `TASK_EXPIRED`. После ответа runtime завершает оставшиеся вызовы того же шага в исходном порядке. Следующее ожидание может вернуть ещё один вопрос. [Сквозной тест](../crates/runtime/tests/tasks.rs) проверяет два вопроса в одном шаге.
+Пока задача ждёт, слот свободен и её активное время не расходуется. Каждый вопрос получает собственный срок. При его истечении задача переходит в `expired` с кодом `TASK_EXPIRED`. После ответа runtime завершает оставшиеся вызовы того же шага в исходном порядке. Следующее ожидание может вернуть ещё один вопрос. [Сквозной тест](../crates/server/tests/tasks.rs) проверяет два вопроса в одном шаге.
 
 ### Уточнения от подзадач
 
@@ -2037,7 +2177,7 @@ if (root.status === "inputRequired") {
 - Срок каждого вопроса отсчитывается с момента его появления у исполнителя. Отмена ветви и истечение срока снимают её вопрос. Следующий актуальный вопрос становится доступен у корня. Отмена корня останавливает всё дерево.
 - У задачи без родителя и у подзадачи, запущенной напрямую через `agent.run()`, остаётся обычный ввод через её собственный `send()`.
 
-[Маршрутизация вопросов](../crates/runtime/src/agents/events/input.rs) · [Сквозные тесты](../crates/runtime/tests/tasks.rs)
+[Маршрутизация вопросов](../crates/agent/src/registry/events/input.rs) · [Сквозные тесты](../crates/server/tests/tasks.rs)
 
 ### Автоматический ответ на уточнение
 
@@ -2093,7 +2233,7 @@ destructive = false
 open_world = false
 sensitive = false
 expensive = false
-timeout_ms = 3600000
+timeout = "1h"
 on_timeout = "reject"
 ```
 
@@ -2123,7 +2263,7 @@ console.log(task.status);
 - Отказ и истечение срока отклоняют вызов. Модель получает `TOOL_ACCESS_DENIED`. Текст отказа сохраняется в журнале только для инструментов без `sensitive = true`. Агент обрабатывает вызовы одного ответа последовательно. Каждый следующий вызов требует собственного решения, если к нему применимы правила подтверждения.
 - С `[runtime.database]` запросы и решения доступны через `task.approvals` и после перезапуска. У архивной задачи можно прочитать статус запроса. Для принятия решения нужна активная задача в состоянии `approvalRequired`. Аргументы и причина [чувствительного вызова](#чувствительные-вызовы) доступны только через исходную задачу при наличии права `approve`. В БД эти данные не попадают. Без системной БД запросы и решения живут в памяти процесса или в [журнале на Volume](#журнал-незавершённых-вызовов) для совместимых задач.
 
-[Сквозные тесты](../crates/runtime/tests/tasks.rs) · [Прямые вызовы](../crates/runtime/tests/tools.rs)
+[Сквозные тесты](../crates/server/tests/tasks.rs) · [Прямые вызовы](../crates/server/tests/tools.rs)
 
 ### Лимиты задачи
 
@@ -2136,12 +2276,12 @@ max_tool_calls = 100
 max_input_tokens = 49152
 max_output_tokens = 16384
 max_tokens = 65536
-timeout_ms = 300000
-input_timeout_ms = 3600000
+timeout = "5m"
+input_timeout = "1h"
 max_events = 10000
-max_tool_result_bytes = 1048576
-max_artifact_bytes = 10485760
-max_storage_bytes = 268435456
+max_tool_result_size = "1MiB"
+max_artifact_size = "10MiB"
+max_storage_size = "256MiB"
 ```
 
 ```js
@@ -2156,11 +2296,11 @@ console.log(task.limits.maxSteps, task.remaining.tokens); // 10 8192
 Имена в JS записываются в camelCase. Принимаются целые числа от 0 до 4294967295. Для `maxSteps`, `timeoutMs` и `inputTimeoutMs` минимум равен 1, для `maxEvents` — 5. Подзадача наследует ограничения родителя. Попытка повысить потолок вызывает `AccessDeniedError` до регистрации задачи и диалога.
 
 - `maxToolResultBytes` ограничивает размер содержимого одного ответа инструмента для модели. Минимум 128 байт, по умолчанию 1 МиБ. [Большие результаты](#большие-результаты-инструментов-и-artifact_read) доступны как артефакты.
-- `maxArtifactBytes` ограничивает размер одной версии. `max_storage_bytes` задаётся только в конфигурации и учитывает содержимое версий, включая восстановленные, закреплённые и ожидающие публикации. Превышение даёт `STORAGE_LIMIT`. При делегировании результат записывается у владельца задачи.
+- `maxArtifactBytes` ограничивает размер одной версии. `max_storage_size` задаётся только в конфигурации и учитывает содержимое версий, включая восстановленные, закреплённые и ожидающие публикации. Превышение даёт `STORAGE_LIMIT`. При делегировании результат записывается у владельца задачи.
 - `task.limits` содержит действующие ограничения. В `task.remaining` доступны `steps`, `toolCalls`, `tokens` и `timeMs`. Доступный остаток токенов и времени учитывает бюджеты предков.
 - `task.usage` содержит `steps`, `toolCalls` и собственную статистику токенов. `task.usage.tree` включает расход потомков. Для неизвестных значений `inputTokens`, `outputTokens` и `totalTokens` используется `null`. При неполной статистике провайдера `incomplete` становится `true`.
 - Первые две записи журнала создаются при регистрации, ещё три места зарезервированы под завершение. На время исполнения локального инструмента резервируется дополнительное место для события об исходе вызова. Если следующая запись `task.emit()` не помещается, метод выбрасывает `AgentError` с кодом `STORAGE_LIMIT`. В журнал попадают `limitReached`, `error` и `status`. Задача получает статус `failed`, её незавершённые подзадачи отменяются.
-- Регистрация, ожидание в очереди и пауза не расходуют активное время. [Бюджет исполнения](../crates/runtime/src/agents/limits.rs) учитывает время обращения к модели и инструментам. При исчерпании `timeoutMs` выполнение останавливается с `TIME_LIMIT`. Таймаут `wait({timeout})` прекращает только ожидание вызывающего кода.
+- Регистрация, ожидание в очереди и пауза не расходуют активное время. [Бюджет исполнения](../crates/agent/src/registry/limits.rs) учитывает время обращения к модели и инструментам. При исчерпании `timeoutMs` выполнение останавливается с `TIME_LIMIT`. Таймаут `wait({timeout})` прекращает только ожидание вызывающего кода.
 
 ### События задачи
 
@@ -2189,7 +2329,7 @@ for await (const event of stream) {
 - При паузе текущая подписка заканчивается на событии статуса. При запросе ввода или подтверждения подписчик получает также событие `inputRequired` или `approvalRequired` с ID вызова, после чего подписка закрывается. После продолжения используйте `subscribe({after: last.id})` с последним полученным событием. Повторная отмена не добавляет событий.
 - При доступной возможности JS `message` метод `event.toMessage()` создаёт сообщение для канала. Поля `meta` и `data` читаются через `Codec.unmarshal(envelope.getField("meta"))` и аналогично для `data`. Вложения лежат в отдельных полях, имя каждого указано в `part.field`.
 
-Журнал пополняется даже без подписчиков. При настроенной `[runtime.database]` публичная история сохраняется в SurrealDB при переходах задачи. Потоковые фрагменты `delta` доступны только во время генерации. [Тесты JS API](../crates/runtime/tests/tasks.rs).
+Журнал пополняется даже без подписчиков. При настроенной `[runtime.database]` публичная история сохраняется в SurrealDB при переходах задачи. Потоковые фрагменты `delta` доступны только во время генерации. [Тесты JS API](../crates/server/tests/tasks.rs).
 
 #### Потоковый ответ агента
 
@@ -2250,9 +2390,9 @@ console.log(finished === task, finished.status); // true canceled
 
 ## Tool
 
-[Пример проекта](../examples/project/llm) объединяет `Tool.get` и `Model.get`. Модуль приложения передаёт описание функции в первом запросе, проверяет имя и число вызовов, запускает локальный обработчик и отправляет результат модели с исходным `toolCallId`. Второй запрос возвращает JSON. [Интеграционный тест](../crates/runtime/tests/chat.rs) запускает этот же код с локальным HTTP-сервером.
+[Пример проекта](../examples/project/llm) объединяет `Tool.get` и `Model.get`. Модуль приложения передаёт описание функции в первом запросе, проверяет имя и число вызовов, запускает локальный обработчик и отправляет результат модели с исходным `toolCallId`. Второй запрос возвращает JSON. [Интеграционный тест](../crates/server/tests/chat.rs) запускает этот же код с локальным HTTP-сервером.
 
-Локальный инструмент можно вызвать из инстанса без агента и модели. Укажите экспортированную функцию модуля и перечислите разрешённые ID в `[[instance]]`. При явном выборе JS API включите `tool` для вызывающего кода.
+Локальный инструмент можно вызвать из инстанса без агента и модели. Укажите в `input_schema` путь к [файлу JSON Schema](schemas/check_stock.json) относительно каталога TOML. Укажите экспортированную функцию модуля и перечислите разрешённые ID в `[[instance]]`. При явном выборе JS API включите `tool` для вызывающего кода.
 
 ```toml
 [access]
@@ -2272,13 +2412,8 @@ module = "inventory"
 handler = "checkStock"
 description = "Узнать остаток по артикулу"
 max_concurrent = 4
-timeout_ms = 30000
-
-[tool.input_schema]
-type = "object"
-properties = { sku = { type = "string" } }
-required = ["sku"]
-additionalProperties = false
+timeout = "30s"
+input_schema = "schemas/check_stock.json"
 
 [[instance]]
 id = "worker"
@@ -2308,7 +2443,7 @@ console.log(result.count); // 5
 - Для локального инструмента `stock.definition()` возвращает копию описания для `model.chat(messages, {tools: [stock.definition()]})`. В режиме `strict` нужно право `view`. Право `call` проверяется отдельно.
 - `stock.call(args)` фиксирует аргументы при вызове и возвращает Promise. Runtime проверяет объект по JSON Schema до загрузки модуля. Обработчик может быть асинхронным. Аргументы и результат должны быть представимы в JSON.
 - Для `module = "..."` каждый вызов получает новый JS-контекст с правами инициатора. В агентском цикле действуют также ограничения агента. По умолчанию доступны разрешённые модулем `console` и `bytes`. Поле `capabilities` внутри `[[tool]]` задаёт явный набор в пределах возможностей модуля. Список инструментов группы в этот контекст не передаётся.
-- Значения лимитов в примере действуют по умолчанию. Все инстансы делят `max_concurrent` одного инструмента. Ожидание свободного места входит в `timeout_ms`. Автоматических повторов нет.
+- Значения лимитов в примере действуют по умолчанию. Все инстансы делят `max_concurrent` одного инструмента. Ожидание свободного места входит в `timeout`. Автоматических повторов нет.
 - При отказе в вызове, несоответствии схеме, таймауте или сбое обработчика Promise отклоняется с `ToolError`. Поля `details.toolId` и `details.callId` связывают ошибку с инструментом и конкретным вызовом. Для ошибок преобразования аргументов в JSON используется `TypeError`.
 
 ### Инструмент работающего инстанса
@@ -2341,7 +2476,7 @@ actions = ["recv"]
 id = "update_count"
 instance = "cache"
 handler = "updateCount"
-input_schema = { type = "object", additionalProperties = false }
+input_schema = "schemas/update_count.json"
 [tool.annotations]
 read_only = true
 ```
@@ -2367,7 +2502,7 @@ while (true) {
 - Глобальные API и накопленные данные принадлежат инстансу. Право `call` позволяет запросить операцию с его полномочиями. Публикуйте только доверенные функции и проверяйте, какие данные они возвращают. Данные разных пользователей разделяет приложение.
 - В [пуле инстансов](ai/exec-pool.md#412-инструменты-инстансов) `Tool.call()` фиксирует адрес запуска и дедлайн до постановки запроса в очередь. Все инструменты одного инстанса выполняются по очереди. На `await` основной цикл может продолжить работу, поэтому состояние между двумя чтениями может измениться.
 - До запуска инстанса, при отсутствии вызываемого экспорта и при остановке до передачи операции возвращается `TOOL_UNAVAILABLE`. Если инстанс завершился после передачи операции и ответ не получен, возвращается `UNKNOWN_TOOL_RESULT`. Повтора на следующем запуске нет.
-- Ожидание в очереди и ожидание свободного места входят в `timeout_ms`. Просроченный запрос пропускается. Если обработчик уже начался, истечение таймаута прекращает ожидание у вызывающего кода. Обработчик может завершиться позже. До его завершения или выхода инстанса очередь занята. При неизвестном исходе агент завершает задачу с `UNKNOWN_TOOL_RESULT`.
+- Ожидание в очереди и ожидание свободного места входят в `timeout`. Просроченный запрос пропускается. Если обработчик уже начался, истечение таймаута прекращает ожидание у вызывающего кода. Обработчик может завершиться позже. До его завершения или выхода инстанса очередь занята. При неизвестном исходе агент завершает задачу с `UNKNOWN_TOOL_RESULT`.
 - [Контекст инструмента](#контекст-локального-инструмента) формируется заново для каждого вызова. Для `emit()` и `readArtifact()` учитываются и права инстанса на агента-владельца задачи. Сохранённые методы контекста после завершения или отмены вызова дают `TOOL_CANCELLED`.
 
 ### Внешний инструмент MCP
@@ -2398,7 +2533,7 @@ const result = await stock.call({ sku: "A" });
 - **Схема.** При первом обращении Spore запрашивает `tools/list`, следует `nextCursor` до 64 страниц и выбирает точное `mcp.tool`. Успешная схема кешируется на время работы проекта отдельно для каждого объявления `[[tool]]`. Локальное `description` заменяет удалённое. Для смены схемы перезапустите проект.
 - **Вызов.** После проверки аргументов, хуков и подтверждений Spore вызывает `tools/call`. Метаданные задачи и `ToolContext` остаются внутри runtime. При работе по HTTP параметры, отмеченные сервером через `x-mcp-header`, дублируются в соответствующих HTTP-заголовках. Локальные `handler`, `context`, `capabilities` и `input_schema` для внешнего инструмента не задаются.
 - **Ответ.** Клиент принимает JSON и SSE по [Streamable HTTP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http). При наличии `structuredContent` возвращает его значение, проверяя объявленную `outputSchema`. Одна текстовая часть даёт строку. В остальных случаях возвращается массив частей `content` в исходном порядке.
-- **Ошибки.** В пределах `timeout_ms` допустимы две повторные попытки установки HTTP-соединения с паузами 50 и 150 мс. После отправки вызов не повторяется. При потере ответа или неверном ID возможен `UNKNOWN_TOOL_RESULT`. Удалённая ошибка `isError` даёт `TOOL_EXECUTION_FAILED` без содержимого ответа.
+- **Ошибки.** В пределах `timeout` допустимы две повторные попытки установки HTTP-соединения с паузами 50 и 150 мс. После отправки вызов не повторяется. При потере ответа или неверном ID возможен `UNKNOWN_TOOL_RESULT`. Удалённая ошибка `isError` даёт `TOOL_EXECUTION_FAILED` без содержимого ответа.
 
 При включённом журнале действуют [правила восстановления MCP](#mcp-при-восстановлении). Права и подтверждения задают локальные аннотации инструмента. Удалённые подсказки из `tools/list` игнорируются. Повторная публикация внешнего инструмента пока не поддерживается.
 
@@ -2409,7 +2544,7 @@ const result = await stock.call({ sku: "A" });
 ```toml
 [[tool]]
 id = "search_catalog"
-timeout_ms = 30000
+timeout = "30s"
 [tool.mcp]
 command = "/opt/catalog/bin/catalog-mcp"
 args = ["--readonly"]
@@ -2424,7 +2559,7 @@ const result = await catalog.call({ query: "A-17" });
 Права, схема, подтверждения и формат результата общие с HTTP. Используйте `command` или `url`. Поле `http_client` применимо только к HTTP, `args` только к stdio.
 
 - **Запуск.** Первый запрос схемы или вызов запускает процесс в каталоге конфигурации. Имя программы ищется в `PATH`. Относительный путь с каталогом, например `./bin/catalog-mcp`, разрешается от каталога конфигурации. Spore передаёт аргументы напрямую без командной оболочки. Из окружения родителя наследуется только `PATH`. Процесс работает с правами пользователя Spore. Запускайте только доверенные программы.
-- **Состояние.** В пределах одного runtime одинаковые `command` и `args` используют общий процесс. Запросы к нему последовательны, включая запросы разных инструментов. Проверка прав выполняется по локальному ID каждого инструмента. Для изоляции состояния разных клиентов используйте отдельные процессы. Ожидание свободного процесса входит в `timeout_ms`.
+- **Состояние.** В пределах одного runtime одинаковые `command` и `args` используют общий процесс. Запросы к нему последовательны, включая запросы разных инструментов. Проверка прав выполняется по локальному ID каждого инструмента. Для изоляции состояния разных клиентов используйте отдельные процессы. Ожидание свободного процесса входит в `timeout`.
 - **Обмен.** Одна строка UTF-8 содержит одно сообщение JSON-RPC. Лимит чтения одного ответа вместе с уведомлениями и разделителями составляет 1 МиБ. Spore игнорирует `stderr`. Клиенту не передаются диагностические сообщения дочернего процесса.
 - **Завершение.** При отмене отправленного запроса Spore пытается передать `notifications/cancelled`, затем закрывает соединение. При штатном завершении процесса Spore закрывает stdin и ждёт до 500 мс перед принудительной остановкой дочернего процесса. После обрыва связи текущий вызов не повторяется. Следующий запрос запускает новый процесс. Кеш схемы сохраняется до перезапуска проекта.
 
@@ -2493,7 +2628,7 @@ Mcp-Name: check_stock
 id = "check_stock"
 module = "inventory"
 handler = "checkStock"
-input_schema = { type = "object", properties = { sku = { type = "string" } }, required = ["sku"] }
+input_schema = "schemas/check_stock.json"
 
 [tool.annotations]
 read_only = true
@@ -2537,7 +2672,7 @@ Runtime сначала проверяет все ID в `tools`, затем пр�
 
 Модель по-прежнему получает результат инструмента. Аннотация не скрывает содержимое пользовательских сообщений, сгенерированный моделью текст или записи, которые прикладной код сам выводит в журнал.
 
-[Проверки политик](../crates/runtime/src/agents/tests.rs) · [Фильтры и подписки](../crates/runtime/tests/tasks.rs)
+[Проверки политик](../crates/server/src/tests/agents.rs) · [Фильтры и подписки](../crates/server/tests/tasks.rs)
 
 ### Проверка перед вызовом инструмента
 
@@ -2565,7 +2700,7 @@ export function checkSku(call) {
 - Для проверки по умолчанию действует таймаут 5 секунд. Предел можно задать в `limits.execution_timeout` привязки в пределах лимита модуля. Проверки входят в общий таймаут инструмента и занимают его место в `max_concurrent`.
 - При отказе прямой вызов получает `ToolError` с кодом `TOOL_ACCESS_DENIED`. В агентском цикле модель получает этот код через `toolResult` без внутренней причины. Отклонённый `request_input` не переводит задачу в ожидание ввода.
 
-[Проверки прямых вызовов](../crates/runtime/tests/tools.rs) · [Порядок проверок](../crates/runtime/src/agents/tests.rs) · [Отказ в агентском цикле](../crates/runtime/tests/tasks.rs)
+[Проверки прямых вызовов](../crates/server/tests/tools.rs) · [Порядок проверок](../crates/server/src/tests/agents.rs) · [Отказ в агентском цикле](../crates/server/tests/tasks.rs)
 
 ### Готовый ответ из beforeTool
 
@@ -2594,7 +2729,7 @@ export function cachedStock(call) {
 - Прямой вызов `Tool.get(id).call(args)` получает значение как обычно. В задаче расходуется один вызов инструмента. В событии `toolResult` и снимке `afterTool` будет `outcome: "responded"`. Для [чувствительных вызовов](#чувствительные-вызовы) содержимое ответа скрыто.
 - Для `request_input` допустима только строка. Готовый ответ передаётся модели как результат инструмента. Событие `inputRequired` и пользовательская реплика не создаются.
 
-[Проверка JSON и конфликтов](../crates/runtime/tests/tools.rs) · [Подтверждение, отмена и готовый ответ на запрос ввода](../crates/runtime/tests/tasks.rs)
+[Проверка JSON и конфликтов](../crates/server/tests/tools.rs) · [Подтверждение, отмена и готовый ответ на запрос ввода](../crates/server/tests/tasks.rs)
 
 ### Наблюдение за результатом инструмента
 
@@ -2632,7 +2767,7 @@ export function recordStock(call) {
 
 При `background = true` runtime помещает уведомление в общую для инструментов, моделей, шагов и задач очередь на 64 обработчика. В неё же попадают оставшиеся уведомления при прерывании вызова и завершении задачи с неизвестным исходом. При переполнении уведомление пропускается с предупреждением. При остановке процесса доставка не гарантируется.
 
-[Реализация](../crates/runtime/src/executor/hooks/after.rs) · [Фоновая доставка](../crates/runtime/tests/tools.rs) · [Порядок и сбои наблюдателей](../crates/runtime/src/agents/tests.rs) · [Отмена и ввод](../crates/runtime/tests/tasks.rs)
+[Реализация](../crates/runtime/src/executor/hooks/after.rs) · [Фоновая доставка](../crates/server/tests/tools.rs) · [Порядок и сбои наблюдателей](../crates/server/src/tests/agents.rs) · [Отмена и ввод](../crates/server/tests/tasks.rs)
 
 ### Хуки инструментов задачи
 
@@ -2661,7 +2796,7 @@ await task.wait();
 - `task.subtasks.create()` наследует хуки родительской задачи. Новые обработчики идут следом. Повторно выбранный родительский хук вызывается один раз. Обязательные хуки инструмента и агента действуют независимо от выбора задачи.
 - `agent.fork()` и `Agent.builder().from(agent).build()` наследуют список разрешённых привязок исходного агента. При создании через `Agent.builder()` без `from()` список пуст.
 
-[Проверка порядка, наследования и отказов](../crates/runtime/tests/tasks.rs)
+[Проверка порядка, наследования и отказов](../crates/server/tests/tasks.rs)
 
 ### Хуки запуска задачи
 
@@ -2703,7 +2838,7 @@ await task.wait();
 - После фиксации итогового статуса `afterRun` получает `status`, `usage` в формате `task.usage`, признак допуска `started` и `outcome` (`success`, `denied`, `error`, `unknown` или `canceled`). При неуспехе доступен `error.code`. Отмена даёт `RUN_CANCELLED`, истечение срока ввода даёт `TASK_EXPIRED`. Наблюдатели задачи идут перед наблюдателями агента.
 - `task.wait()` отслеживает состояние задачи. Он может завершиться до окончания `afterRun`. Сбой наблюдателя сохраняет исход задачи. При `background = true`, отмене или завершении приостановленной задачи уведомления попадают в [общую очередь](#наблюдение-за-результатом-инструмента).
 
-[Порядок и наследование привязок](#хуки-инструментов-задачи) · [Агентский цикл](../crates/runtime/src/agents/runner.rs) · [Проверки запуска, паузы и завершения](../crates/runtime/tests/tasks.rs)
+[Порядок и наследование привязок](#хуки-инструментов-задачи) · [Агентский цикл](../crates/agent/src/registry/runner.rs) · [Проверки запуска, паузы и завершения](../crates/server/tests/tasks.rs)
 
 ### Уведомления о смене статуса задачи
 
@@ -2749,7 +2884,7 @@ const task = agent.run(agent.tasks.create(request));
 - Повторная отмена и отклонённые команды не создают уведомлений. Ответ на вопрос и решение по инструменту не вызывают `onResume`. Методы `agent.pause()` и `agent.resume()` управляют очередью агента и сами по себе не меняют статусы задач.
 - Уведомления всегда используют [общую очередь](#наблюдение-за-результатом-инструмента), независимо от `background`. Команды управления задачей не ждут обработчиков. При переполнении очереди или остановке runtime уведомление можно потерять. Для проверки конкретного перехода используйте журнал задачи.
 
-[Подготовка снимка](../crates/runtime/src/agents/hooks.rs) · [Переходы задачи](../crates/runtime/src/agents/events.rs) · [Тесты порядка и каскадной отмены](../crates/runtime/tests/tasks.rs)
+[Подготовка снимка](../crates/agent/src/registry/hooks.rs) · [Переходы задачи](../crates/agent/src/registry/events.rs) · [Тесты порядка и каскадной отмены](../crates/server/tests/tasks.rs)
 
 ### Хуки шага агента
 
@@ -2792,7 +2927,7 @@ await task.wait();
 - Наблюдатель получает `started` и `outcome`. При `success` значение `result.final` показывает, вернула ли модель итоговый ответ. Если результат инструмента, включая обрабатываемую ошибку, передаётся модели на следующем шаге, `final` равно `false`. При `denied`, `error`, `unknown` или `canceled` доступен `error.code`. Например, отмена прерывает шаг с `STEP_CANCELLED`, истечение срока ввода даёт `TASK_EXPIRED`.
 - Выбор и наследование привязок работают [как у инструментов](#хуки-инструментов-задачи). При `background = true` и при остановке задачи до вызова наблюдателя уведомление попадает в [общую очередь](#наблюдение-за-результатом-инструмента).
 
-[Границы шага](../crates/runtime/src/agents/runner.rs) · [Проверки агента](../crates/runtime/src/agents/hooks.rs) · [Тесты продолжения и остановки](../crates/runtime/tests/tasks.rs)
+[Границы шага](../crates/agent/src/registry/runner.rs) · [Проверки агента](../crates/agent/src/registry/hooks.rs) · [Тесты продолжения и остановки](../crates/server/tests/tasks.rs)
 
 ### Хуки запросов модели
 
@@ -2838,11 +2973,11 @@ await task.wait();
 - `afterModel` получает `started` (началась генерация) и `outcome`. При `success` в `result` есть `finishReason`, `toolCallCount` и `usage`. При `denied`, `error` и `canceled` доступен `error.code`. При прерывании запроса это `MODEL_CANCELLED`. Исход относится к запросу, сама задача ещё может исчерпать бюджет или завершиться ошибкой инструмента.
 - По умолчанию агент ждёт наблюдателей. Сбой обработчика оставляет предупреждение и сохраняет исход запроса. Для `background = true` и оставшихся при отмене уведомлений действует [общая очередь наблюдателей](#наблюдение-за-результатом-инструмента).
 
-[Агентский запрос](../crates/runtime/src/agents/model.rs) · [Проверки отказа, повторов, потока и отмены](../crates/runtime/tests/tasks.rs)
+[Агентский запрос](../crates/agent/src/registry/model.rs) · [Проверки отказа, повторов, потока и отмены](../crates/server/tests/tasks.rs)
 
 ### Контекст локального инструмента
 
-Без поля `context` или при `context = []` runtime вызывает обработчик с одним аргументом. Чтобы получить второй аргумент, перечислите нужные поля в `[[tool]]` перед `[tool.input_schema]`.
+Без поля `context` или при `context = []` runtime вызывает обработчик с одним аргументом. Чтобы получить второй аргумент, перечислите нужные поля в `[[tool]]`.
 
 ```toml
 context = ["call_id", "remaining_ms", "agent_id", "task_id", "context_id", "emit"]
@@ -2878,7 +3013,7 @@ id = "inspect_bytes"
 module = "checks"
 handler = "inspect"
 context = ["read_artifact"]
-input_schema = { type = "object", required = ["artifact", "version"], additionalProperties = false, properties = { artifact = { type = "string", minLength = 1 }, version = { type = "integer", minimum = 0 }, input = { type = "boolean" } } }
+input_schema = "schemas/inspect_bytes.json"
 
 [tool.annotations]
 read_only = true
@@ -2895,7 +3030,7 @@ export async function inspect(selector, context) {
 
 - Селектор совпадает с элементом `artifact_list`. Обязательны имя `artifact` и номер `version`. Без `input: true` поиск идёт среди результатов текущей задачи. С этим флагом доступны только [явно переданные версии](#входные-артефакты-задачи).
 - Флаг `read_artifact` даёт обработчику возможность выбрать любую из этих версий. Помимо прав на инструмент, требуется `view` на владельца задачи у инициатора, агента-исполнителя и, при вызове через `instance`, у работающего инстанса. Права на весь том не нужны. При прямом вызове вне задачи метод отсутствует.
-- При отказе в доступе возникает `ACCESS_DENIED`. Лишние поля, в том числе `taskId` или путь, дают `TOOL_INVALID_ARGUMENTS`. Недоступная версия даёт `ARTIFACT_NOT_FOUND`. До чтения проверяется `max_artifact_bytes` задачи. При превышении лимита обработчик получает `ARTIFACT_TOO_LARGE`.
+- При отказе в доступе возникает `ACCESS_DENIED`. Лишние поля, в том числе `taskId` или путь, дают `TOOL_INVALID_ARGUMENTS`. Недоступная версия даёт `ARTIFACT_NOT_FOUND`. До чтения проверяется `max_artifact_size` задачи. При превышении лимита обработчик получает `ARTIFACT_TOO_LARGE`.
 
 
 ## Model
@@ -2942,15 +3077,15 @@ max_queue_size = 128
 
 [model.retry]
 max_attempts = 1
-backoff_ms = 500
-max_backoff_ms = 10000
+backoff = "500ms"
+max_backoff = "10s"
 ```
 
 Все инстансы делят очередь одного ID модели. При занятом лимите активных запросов вызовы ждут по порядку. Переполнение даёт `MODEL_QUEUE_FULL`. Значение `max_queue_size = 0` отключает ожидание. Активный вызов занимает место до завершения, включая поток и паузы между попытками. Отмена освобождает место.
 
 Чтобы разрешить два повтора, задайте `max_attempts = 3`. Таймаут HTTP-клиента действует на каждую попытку отдельно. Повторы возможны при таймауте, недоступности сервера, HTTP 429, повреждённом ответе или обрыве потока до первой выдачи текста. После первой выдачи текста, при отказе в доступе или нарушении запрошенной JSON-схемы автоматического повтора нет.
 
-Первая пауза случайно выбирается между половиной `backoff_ms` и полным значением. С каждой попыткой верхняя граница удваивается до `max_backoff_ms`. Сервер может увеличить паузу через `Retry-After` в секундах или в формате HTTP-даты. Если он требует ждать дольше `max_backoff_ms`, вызов завершается исходной ошибкой. При успехе после повтора `usage` суммирует известные счётчики всех попыток. Поле `usage.incomplete = true` означает, что часть данных отсутствует.
+Первая пауза случайно выбирается между половиной `backoff` и полным значением. С каждой попыткой верхняя граница удваивается до `max_backoff`. Сервер может увеличить паузу через `Retry-After` в секундах или в формате HTTP-даты. Если он требует ждать дольше `max_backoff`, вызов завершается исходной ошибкой. При успехе после повтора `usage` суммирует известные счётчики всех попыток. Поле `usage.incomplete = true` означает, что часть данных отсутствует.
 
 ### Потоковая генерация
 
@@ -3057,7 +3192,7 @@ path = "./model/double.onnx"
 provider = "cpu"
 ```
 
-`id`, `engine` и `path` обязательны. ID уникален в пределах конфигурации, относительный путь отсчитывается от каталога TOML. По умолчанию используется `provider = "cpu"`. Для `provider = "cuda"` соберите Spore с флагом `--features cuda` и укажите путь к GPU-библиотеке ONNX Runtime через `ORT_DYLIB_PATH`. Необязательный `device_id` задаёт индекс среди видимых процессу GPU, по умолчанию 0. Указание `device_id` для CPU вызывает ошибку разбора. [Сборка и запуск на NVIDIA](../examples/project/inference/README.md#запуск-на-nvidia)
+`id`, `engine` и `path` обязательны. ID уникален в пределах конфигурации, относительный путь отсчитывается от каталога TOML. По умолчанию используется `provider = "cpu"`. Для `provider = "cuda"` укажите путь к GPU-библиотеке ONNX Runtime через `ORT_DYLIB_PATH`. Необязательный `device_id` задаёт индекс среди видимых процессу GPU, по умолчанию 0. Указание `device_id` для CPU вызывает ошибку разбора. [Сборка и запуск на NVIDIA](../examples/project/inference/README.md#запуск-на-nvidia)
 
 На Linux x86_64 распакуйте архив `onnxruntime-linux-x64-1.23.2.tgz` из релиза ONNX Runtime. Перед запуском Spore задайте `ORT_DYLIB_PATH` с абсолютным путём к `lib/libonnxruntime.so.1.23.2` в распакованном каталоге. Эта пара проверена с крейтом `ort` версии `2.0.0-rc.15` и C API 23. [Релиз ONNX Runtime](https://github.com/microsoft/onnxruntime/releases/tag/v1.23.2) · [Команды установки и запуска](../examples/project/inference/README.md)
 
@@ -3131,7 +3266,7 @@ const detection = Codec.unmarshal(bytes);
 
 ## AudioInput и AudioOutput
 
-Устройства объявляют в `[[audio-input]]` и `[[audio-output]]`. Прямой доступ работает и без `[[signal-graph]]`. Вызов `get(id)` синхронно возвращает дескриптор, неизвестный ID вызывает `ReferenceError`. Все дескрипторы одного направления и ID внутри инстанса управляют одним сеансом. Режим задают `format`, `sample_rate_hz` и `channels`. Для прямого доступа по умолчанию используются `F32`, 48 000 Гц и один канал. JS читает `format`, `sampleRateHz` и `channels`. Вход поддерживает только моно.
+Устройства объявляют в `[[audio-input]]` и `[[audio-output]]`. Прямой доступ работает и без `[[signal-graph]]`. Вызов `get(id)` синхронно возвращает дескриптор, неизвестный ID вызывает `ReferenceError`. Все дескрипторы одного направления и ID внутри инстанса управляют одним сеансом. Режим задают `format`, `sample_rate` и `channels`. Для прямого доступа по умолчанию используются `F32`, 48 000 Гц и один канал. JS читает `format`, `sampleRateHz` и `channels`. Вход поддерживает только моно.
 
 | Операция | Результат |
 |---|---|

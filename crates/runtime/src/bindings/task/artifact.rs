@@ -68,7 +68,7 @@ pub(in crate::bindings) fn query(target: Target, op: Query, ctx: &mut Context) -
     let registry = ctx.get_data::<Registry>().expect("registered agents");
     registry
         .artifact_query(access::policy(ctx), &target, op)
-        .map_err(|e| e.into_js(ctx))
+        .map_err(|e| crate::errors::SporeError::from(e).into_js(ctx))
 }
 
 fn change(target: Target, op: Change, ctx: &mut Context) -> JsResult<JsValue> {
@@ -100,7 +100,7 @@ fn change(target: Target, op: Change, ctx: &mut Context) -> JsResult<JsValue> {
             }
             .await;
             let mut ctx = ctx.borrow_mut();
-            match result.map_err(|e| e.into_js(&mut ctx))? {
+            match result.map_err(|e| crate::errors::SporeError::from(e).into_js(&mut ctx))? {
                 Some(data) => wrap(data, &mut ctx),
                 None => Ok(JsValue::undefined()),
             }
@@ -343,10 +343,9 @@ impl Class for Artifact {
                     };
                     Ok(JsPromise::from_async_fn(
                         async move |ctx| {
-                            let bytes = file
-                                .read_async()
-                                .await
-                                .map_err(|e| e.into_js(&mut ctx.borrow_mut()))?;
+                            let bytes = file.read_async().await.map_err(|e| {
+                                crate::errors::SporeError::from(e).into_js(&mut ctx.borrow_mut())
+                            })?;
                             let check = || {
                                 query(
                                     Target::Version(v.clone()),

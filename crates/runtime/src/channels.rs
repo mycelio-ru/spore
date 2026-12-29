@@ -1,14 +1,39 @@
-use crate::{
-    Message,
-    config::{ChannelConfig, ChannelType},
-    instance::InstanceId,
-};
-use channel::{Channel, Closer, Operation, TrySendError, metrics::Metrics};
+use crate::{Message, instance::InstanceId};
+use channel::{Buffer, Channel, Closer, Operation, TrySendError, metrics::Metrics};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
 use tokio::sync::watch;
+
+use serde::Deserialize;
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum ChannelType {
+    Message,
+    Signal,
+    Image,
+    Tensor,
+    Bytes,
+}
+
+impl ChannelType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Message => "message",
+            Self::Signal => "signal",
+            Self::Image => "image",
+            Self::Tensor => "tensor",
+            Self::Bytes => "bytes",
+        }
+    }
+}
+
+pub struct ChannelConfig {
+    pub kind: ChannelType,
+    pub buffer: Buffer,
+    pub publish: bool,
+}
 
 pub(crate) struct Incoming<T> {
     remaining: AtomicUsize,
@@ -63,10 +88,8 @@ impl<T> ChannelSender<T> {
         self.channel.can_close()
     }
 
-    pub fn close(&self) -> anyhow::Result<()> {
-        self.channel
-            .close()
-            .map_err(|_| anyhow::anyhow!("channel is managed by incoming pipes"))
+    pub fn close(&self) -> crate::Result<()> {
+        self.channel.close().map_err(|_| crate::Error::IncomingPipe)
     }
 
     pub(crate) fn finish_route(&self) {

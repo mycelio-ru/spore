@@ -5,6 +5,7 @@ mod modes;
 mod modulator;
 
 use modulator::{FACTOR, FADE, HALF, IQ_HZ, Modulator, TAPS};
+use signal_processor_sdk::Error;
 use signal_processor_sdk::{Output, Plugin, PortResult, Ports, SamplePort, Value, sys::*};
 use std::ffi::CStr;
 
@@ -84,7 +85,7 @@ impl Plugin for Transmitter {
         &[modes::iq(IQ_HZ as u32)],
     )];
 
-    fn create(_: &[(&CStr, Value)]) -> Result<Self, String> {
+    fn create(_: &[(&CStr, Value)]) -> Result<Self, Error> {
         Ok(Self)
     }
 

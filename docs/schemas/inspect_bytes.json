@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "required": [
+    "artifact",
+    "version"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "artifact": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "input": {
+      "type": "boolean"
+    }
+  }
+}

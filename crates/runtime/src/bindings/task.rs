@@ -167,11 +167,11 @@ fn create(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
                     registration,
                     false,
                 )
-                .map_err(|e| e.into_js(ctx))?
+                .map_err(|e| crate::errors::SporeError::from(e).into_js(ctx))?
                 .ok_or_else(missing)?;
             registry
                 .publish_registration(&agent, access::policy(ctx), &c.scope, task)
-                .map_err(|e| e.into_js(ctx))?
+                .map_err(|e| crate::errors::SporeError::from(e).into_js(ctx))?
         }
     };
     wrap(record, true, ctx)
@@ -332,7 +332,7 @@ pub(super) fn submit(owner: &str, value: &JsValue, ctx: &mut Context) -> JsResul
         .get_data::<Registry>()
         .expect("registered agents")
         .submit_task(owner, access::policy(ctx), &record);
-    result.map_err(|e| e.into_js(ctx))?;
+    result.map_err(|e| crate::errors::SporeError::from(e).into_js(ctx))?;
     Ok(value.clone())
 }
 
@@ -353,7 +353,7 @@ fn delegate(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
     let registry = ctx.get_data::<Registry>().expect("registered agents");
     registry
         .delegate(&record, &agent, &target, access::policy(ctx))
-        .map_err(|e| e.into_js(ctx))?;
+        .map_err(|e| crate::errors::SporeError::from(e).into_js(ctx))?;
     Ok(this.clone())
 }
 
@@ -368,7 +368,7 @@ fn transition(
         .store
         .borrow()
         .transition(record, command);
-    result.map_err(|e| e.into_js(ctx))
+    result.map_err(|e| crate::errors::SporeError::from(e).into_js(ctx))
 }
 
 fn control(this: &JsValue, action: Control, ctx: &mut Context) -> JsResult<JsValue> {
@@ -391,7 +391,7 @@ fn control(this: &JsValue, action: Control, ctx: &mut Context) -> JsResult<JsVal
             registry
                 .control_task(&caller, &record?, action)
                 .await
-                .map_err(|e| e.into_js(&mut ctx.borrow_mut()))?;
+                .map_err(|e| crate::errors::SporeError::from(e).into_js(&mut ctx.borrow_mut()))?;
             Ok(JsValue::undefined())
         },
         ctx,
@@ -435,7 +435,7 @@ pub(super) fn emit_event(
     store: &std::cell::RefCell<crate::agents::store::Store>,
     kind: &str,
     data: serde_json::Value,
-) -> Result<bool, crate::error::SporeError> {
+) -> Result<bool, crate::errors::SporeError> {
     if !record.accepts_event(kind) {
         return Ok(false);
     }
@@ -569,7 +569,9 @@ impl Class for Task {
                             field_value(Some(&event.data), ctx)
                         }
                         ("error", Some(Outcome::Failed(_, error))) => {
-                            Ok(error.clone().object(ctx, [])?.into())
+                            Ok(crate::errors::SporeError::from(error.clone())
+                                .object(ctx, [])?
+                                .into())
                         }
                         _ => field_value(record.property(name).as_ref(), ctx),
                     }
@@ -602,14 +604,13 @@ impl Class for Task {
                         }
                         let record = native(this)?;
                         let caller = access::policy(&ctx.borrow()).clone();
-                        record
-                            .wait_visible(&caller)
-                            .await
-                            .map_err(|e| e.into_js(&mut ctx.borrow_mut()))
+                        record.wait_visible(&caller).await.map_err(|e| {
+                            crate::errors::SporeError::from(e).into_js(&mut ctx.borrow_mut())
+                        })
                     };
                     if let Some(duration) = timeout {
                         tokio::time::timeout(duration, wait).await.map_err(|_| {
-                            crate::error::SporeError::new(
+                            crate::errors::SporeError::new(
                                 "TimeoutError",
                                 "TASK_WAIT_TIMEOUT",
                                 "agent",
@@ -660,7 +661,7 @@ impl Class for Task {
                         .store
                         .borrow()
                         .send_input(&record, message, call_id);
-                    result.map_err(|e| e.into_js(&mut ctx))?;
+                    result.map_err(|e| crate::errors::SporeError::from(e).into_js(&mut ctx))?;
                     Ok(JsValue::undefined())
                 }),
             )
@@ -703,7 +704,7 @@ pub(super) fn register(ctx: &mut Context) -> JsResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{bindings, error::SporeError};
+    use crate::{bindings, errors::SporeError};
     use boa_engine::{Source, builtins::promise::PromiseState, object::builtins::JsPromise};
     use serde_json::json;
     use std::{rc::Rc, sync::Arc};
@@ -711,7 +712,7 @@ mod tests {
     fn task(ctx: &mut Context, name: &str) -> Rc<RegisteredTask> {
         let request = Arc::new(agent::Request {
             limits: Default::default(),
-            message: Arc::new(llm::Message::Text {
+            message: Arc::new(inference::llm::Message::Text {
                 role: "user".into(),
                 content: "Hi".into(),
             }),
@@ -866,6 +867,75 @@ mod tests {
     }
 
     #[test]
+    fn every_error_class_survives_direct_calls_and_task_recovery() {
+        use agent::registry::errors::{AgentError, CLASSES};
+        let ctx = &mut Context::default();
+        ctx.insert_data(bindings::Execution(Default::default()));
+        bindings::errors::register(ctx, true).unwrap();
+        ctx.register_global_class::<bindings::event::Event>()
+            .unwrap();
+        register(ctx).unwrap();
+        let store = crate::agents::store::Store::default();
+        let reference = include_str!("../../../../docs/api.md");
+        let mut codes = std::collections::BTreeSet::new();
+        let mut names = std::collections::BTreeSet::new();
+        for &(code, name, kind) in CLASSES {
+            let parent = kind.journal_name();
+            let ancestor = match parent {
+                "ArtifactError" | "RecoveryError" | "A2AError" => "AgentError",
+                _ => "SporeError",
+            };
+            assert!(codes.insert(code) && names.insert(name), "{code}");
+            assert!(
+                reference.contains(&format!("| `{code}` | `{name}` | `{parent}` |")),
+                "{code}"
+            );
+            let mut error = AgentError::new(kind, code, "test", "failure");
+            error.cause = Some(Box::new(error.clone()));
+            let saved = error.classes();
+            assert_eq!(saved, [name, name]);
+            let data = json!(&error);
+            let restored = AgentError::restore(&data, &saved).unwrap();
+            let legacy =
+                AgentError::restore(&data, &["SporeError".into(), "SporeError".into()]).unwrap();
+            let id = format!("t_{code}");
+            let t = task(ctx, &id);
+            store.transition(&t, Command::Submit).unwrap();
+            store
+                .transition(&t, Command::Start(Default::default()))
+                .unwrap();
+            assert!(t.finish(t.phase_id.get(), Err(restored)));
+            for (prefix, item) in [("direct", error), ("legacy", legacy)] {
+                let obj = SporeError::from(item)
+                    .into_js(ctx)
+                    .as_opaque()
+                    .unwrap()
+                    .clone();
+                ctx.register_global_property(
+                    js_string!(format!("{prefix}_{code}")),
+                    obj,
+                    Attribute::empty(),
+                )
+                .unwrap();
+            }
+            let check = format!(
+                r#"
+                [direct_{code}, legacy_{code}, {id}.error].every(e =>
+                    [e, e.cause].every(x => x.name === "{name}" && x.code === "{code}" &&
+                        x instanceof {name} && x instanceof {parent} && x instanceof {ancestor} &&
+                        x instanceof SporeError && x instanceof Error &&
+                        Object.getPrototypeOf({name}.prototype) === {parent}.prototype))
+            "#
+            );
+            assert_eq!(
+                ctx.eval(Source::from_bytes(&check)).unwrap().as_boolean(),
+                Some(true),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
     fn stored_results_and_failures_are_visible_without_a_subscriber() {
         let ctx = &mut Context::default();
         ctx.insert_data(bindings::Execution(Default::default()));
@@ -905,12 +975,7 @@ mod tests {
         ));
         assert!(failed.finish(
             failed.phase_id.get(),
-            Err(SporeError::new(
-                "ModelError",
-                "MODEL_TIMEOUT",
-                "model",
-                "Model timed out"
-            ))
+            Err(SporeError::new("ModelError", "MODEL_TIMEOUT", "model", "Model timed out").into())
         ));
         assert!(!failed.finish(failed.phase_id.get(), Ok(reply)));
         let result=ctx.eval(Source::from_bytes(r#"

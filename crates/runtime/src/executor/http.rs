@@ -1,12 +1,12 @@
 use super::{Executor, exports::Exports};
+use crate::Result;
 use crate::{
     bindings,
-    config::http::HttpServer,
+    http::HttpServer,
     http::{HttpRequest, ReplyBody},
 };
-use anyhow::Result;
 use boa_engine::JsNativeError;
-use spore_http::http::Response;
+use http::http::Response;
 use std::cell::RefCell;
 use tokio::sync::watch;
 
@@ -42,7 +42,7 @@ impl Executor {
                         .run(Exports::load(&self.module, &ex.jobs, &ctx))
                         .await
                         .map_err(|_| {
-                            crate::error::SporeError::new(
+                            crate::errors::SporeError::new(
                                 "TimeoutError",
                                 "HTTP_MODULE_TIMEOUT",
                                 "http",
@@ -60,7 +60,7 @@ impl Executor {
                 },
             )
             .await?
-            .ok_or_else(|| anyhow::anyhow!("HTTP startup cancelled"))
+            .ok_or_else(|| crate::Error::HttpCancelled)
     }
 
     pub(crate) async fn handle(

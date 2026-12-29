@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use crate::{Error, Result};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -24,10 +24,9 @@ impl Device {
     }
 
     pub(super) fn acquire(&self) -> Result<Lease> {
-        ensure!(
-            !self.busy.swap(true, Ordering::AcqRel),
-            "audio device '{self}' is busy"
-        );
+        if self.busy.swap(true, Ordering::AcqRel) {
+            return Err(Error::Busy(self.to_string()));
+        }
         Ok(Lease(self.busy.clone()))
     }
 }

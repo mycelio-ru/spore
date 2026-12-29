@@ -1,5 +1,5 @@
+use crate::Result;
 use crate::onnx::OnnxSession;
-use anyhow::{Context, Result};
 use std::{collections::BTreeMap, fmt, path::Path};
 use tensor::Tensor;
 
@@ -30,8 +30,12 @@ impl Model {
 
     pub fn load_with_provider(path: impl AsRef<Path>, provider: ModelProvider) -> Result<Self> {
         let path = path.as_ref();
-        let session = OnnxSession::open(path, provider)
-            .with_context(|| format!("load ONNX model '{}' on {provider}", path.display()))?;
+        let session =
+            OnnxSession::open(path, provider).map_err(|source| crate::Error::LoadModel {
+                path: path.to_owned(),
+                provider,
+                source: Box::new(source),
+            })?;
         Ok(Self { session })
     }
 

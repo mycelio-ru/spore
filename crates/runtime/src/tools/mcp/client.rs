@@ -1,14 +1,15 @@
 use super::{VERSION, stdio};
+use crate::errors::ToolError;
 use crate::{bindings::Resources, tools::Contract};
-use anyhow::{Context, ensure};
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde::Deserialize;
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use spore_http::{
+use http::{
     ClientOptions, NamedClient, ResponseStream, SseDecoder,
     http::{HeaderMap, HeaderName, HeaderValue, Method, header},
 };
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -18,19 +19,15 @@ use std::{
     time::Duration,
 };
 
-type Result<T> = std::result::Result<T, &'static str>;
-const INVALID: &str = "TOOL_INVALID_RESULT";
-const UNAVAILABLE: &str = "TOOL_UNAVAILABLE";
-const UNKNOWN: &str = "UNKNOWN_TOOL_RESULT";
-const FAILED: &str = "TOOL_EXECUTION_FAILED";
+type Result<T> = std::result::Result<T, ToolError>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::tools) struct Connection {
+pub struct Connection {
     url: Option<String>,
     command: Option<String>,
     args: Option<Vec<String>>,
-    pub(in crate::tools) tool: String,
+    pub tool: String,
 }
 
 enum Client {
@@ -38,14 +35,14 @@ enum Client {
     System(Arc<NamedClient>),
 }
 
-pub(in crate::tools) struct Pool<'a> {
+pub struct Pool<'a> {
     dir: &'a std::path::Path,
     system: Option<Arc<NamedClient>>,
     processes: BTreeMap<(String, Vec<String>), Arc<stdio::Endpoint>>,
 }
 
 impl<'a> Pool<'a> {
-    pub(in crate::tools) fn new(dir: &'a std::path::Path) -> Self {
+    pub fn new(dir: &'a std::path::Path) -> Self {
         Self {
             dir,
             system: None,
@@ -67,35 +64,33 @@ pub(in crate::tools) enum Ready<'a> {
     Stdio(stdio::Ready),
 }
 
-pub(in crate::tools) struct Remote {
+pub struct Remote {
     transport: Transport,
     description: Option<String>,
 }
 
 impl Connection {
-    pub(in crate::tools) fn resolve(
+    pub fn resolve(
         self,
         name: Option<String>,
         description: Option<String>,
         clients: &BTreeMap<String, ClientOptions>,
         pool: &mut Pool<'_>,
-    ) -> anyhow::Result<Remote> {
-        ensure!(
-            !self.tool.trim().is_empty() && self.tool.len() <= 512,
-            "invalid MCP tool name"
-        );
+    ) -> crate::Result<Remote> {
+        if !(!self.tool.trim().is_empty() && self.tool.len() <= 512) {
+            return Err(crate::Error::McpTool);
+        }
         if let Some(command) = self.command {
-            ensure!(
-                self.url.is_none() && name.is_none(),
-                "MCP stdio cannot use url or http_client"
-            );
+            if !(self.url.is_none() && name.is_none()) {
+                return Err(crate::Error::McpStdio);
+            }
             let args = self.args.unwrap_or_default();
-            ensure!(
-                !command.trim().is_empty()
-                    && !command.contains('\0')
-                    && !args.iter().any(|a| a.contains('\0')),
-                "invalid MCP command or arguments"
-            );
+            if !(!command.trim().is_empty()
+                && !command.contains('\0')
+                && !args.iter().any(|a| a.contains('\0')))
+            {
+                return Err(crate::Error::McpCommand);
+            };
             let endpoint =
                 pool.processes
                     .entry((command, args))
@@ -107,33 +102,36 @@ impl Connection {
                 description,
             });
         }
-        ensure!(self.args.is_none(), "MCP args require command");
+        if self.args.is_some() {
+            return Err(crate::Error::McpArgs);
+        }
         let system = &mut pool.system;
-        let mut url = self.url.context("expected MCP url or command")?;
-        ensure!(
-            !url.trim().is_empty()
-                && url.trim() == url
-                && !url.contains('\\')
-                && !url.chars().any(char::is_control),
-            "invalid MCP URL"
-        );
+        let mut url = self.url.ok_or(crate::Error::McpMissing)?;
+        if !(!url.trim().is_empty()
+            && url.trim() == url
+            && !url.contains('\\')
+            && !url.chars().any(char::is_control))
+        {
+            return Err(crate::Error::McpUrl);
+        };
         let client = if let Some(name) = name {
             let options = clients
                 .get(&name)
-                .with_context(|| format!("unknown http-client '{name}'"))?;
-            ensure!(
-                !options
-                    .headers
-                    .keys()
-                    .any(|key| key.as_str().starts_with("mcp-")),
-                "MCP controls protocol headers"
-            );
+                .ok_or_else(|| crate::Error::McpClient(format!("unknown http-client '{name}'")))?;
+            if options
+                .headers
+                .keys()
+                .any(|key| key.as_str().starts_with("mcp-"))
+            {
+                return Err(crate::Error::McpHeaders);
+            };
             if let Some(base) = &options.base_url {
-                let target = base.join(&url).context("invalid MCP URL")?;
-                ensure!(
-                    target.origin() == base.origin(),
-                    "MCP URL outside http-client origin"
-                );
+                let target = base
+                    .join(&url)
+                    .map_err(|source| crate::Error::McpEndpoint(Box::new(source)))?;
+                if target.origin() != base.origin() {
+                    return Err(crate::Error::McpOrigin);
+                }
                 url = target.to_string();
             }
             Client::Named(name)
@@ -143,8 +141,7 @@ impl Connection {
             }
             Client::System(system.as_ref().unwrap().clone())
         };
-        let url =
-            crate::http::service_url(&url).context("expected HTTPS MCP URL or loopback HTTP")?;
+        let url = crate::http::service_url(&url).ok_or(crate::Error::McpScheme)?;
         Ok(Remote {
             transport: Transport::Http {
                 client,
@@ -162,9 +159,9 @@ fn encode(value: &str) -> Result<HeaderValue> {
     {
         format!("=?base64?{}?=", STANDARD.encode(value))
             .parse()
-            .map_err(|_| INVALID)
+            .map_err(|_| ToolError::Invalid)
     } else {
-        value.parse().map_err(|_| INVALID)
+        value.parse().map_err(|_| ToolError::Invalid)
     }
 }
 
@@ -191,15 +188,15 @@ impl Mirrors {
                     let suffix = suffix
                         .as_str()
                         .filter(|s| !s.is_empty() && s.len() <= 256)
-                        .ok_or(INVALID)?;
+                        .ok_or(ToolError::Invalid)?;
                     let header = HeaderName::from_bytes(format!("mcp-param-{suffix}").as_bytes())
-                        .map_err(|_| INVALID)?;
+                        .map_err(|_| ToolError::Invalid)?;
                     if !matches!(
                         field["type"].as_str(),
                         Some("string" | "boolean" | "integer")
                     ) || !names.insert(header.as_str().to_owned())
                     {
-                        return Err(INVALID);
+                        return Err(ToolError::Invalid);
                     }
                     mirrors.0.push((header, path.clone()));
                 } else {
@@ -230,11 +227,11 @@ impl Mirrors {
                 Value::Number(n) if n.as_i64().is_some_and(|v| v.unsigned_abs() < (1 << 53)) => {
                     n.to_string()
                 }
-                _ => return Err("TOOL_INVALID_ARGUMENTS"),
+                _ => return Err(ToolError::Arguments),
             };
             headers
                 .try_insert(header.clone(), encode(&text)?)
-                .map_err(|_| INVALID)?;
+                .map_err(|_| ToolError::Invalid)?;
         }
         Ok(headers)
     }
@@ -245,7 +242,7 @@ async fn http(
     url: &str,
     request: &Value,
     mut headers: HeaderMap,
-    lost: &'static str,
+    lost: ToolError,
 ) -> Result<Value> {
     headers.insert(
         header::ACCEPT,
@@ -260,7 +257,7 @@ async fn http(
     if let Some(name) = request["params"]["name"].as_str() {
         headers.insert("mcp-name", encode(name)?);
     }
-    let body = spore_http::body::Bytes::from(request.to_string());
+    let body = http::body::Bytes::from(request.to_string());
     let mut delays = [50, 150].into_iter();
     let response = loop {
         match client
@@ -274,18 +271,18 @@ async fn http(
             .await
         {
             Ok(response) => break response,
-            Err(e) if spore_http::is_connect(&e) => {
-                let delay = delays.next().ok_or(UNAVAILABLE)?;
+            Err(e) if http::is_connect(&e) => {
+                let delay = delays.next().ok_or(ToolError::Unavailable)?;
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
-            Err(e) if spore_http::is_timeout(&e) => return Err("TOOL_TIMEOUT"),
+            Err(e) if http::is_timeout(&e) => return Err(ToolError::Timeout),
             Err(_) => return Err(lost),
         }
     };
     match response.status().as_u16() {
         200 => {}
-        401 | 403 => return Err("TOOL_ACCESS_DENIED"),
-        400 | 404 | 405 | 406 | 415 => return Err(UNAVAILABLE),
+        401 | 403 => return Err(ToolError::Denied),
+        400 | 404 | 405 | 406 | 415 => return Err(ToolError::Unavailable),
         _ => return Err(lost),
     }
     let mime = response
@@ -313,9 +310,9 @@ impl Ready<'_> {
         params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":VERSION,"io.modelcontextprotocol/clientCapabilities":{}});
         let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         let lost = if method == "tools/call" {
-            UNKNOWN
+            ToolError::Unknown
         } else {
-            UNAVAILABLE
+            ToolError::Unavailable
         };
         let mut reply = match self {
             Self::Http { client, url } => http(client, url, &request, headers, lost).await?,
@@ -327,7 +324,7 @@ impl Ready<'_> {
         if reply.get("error").is_some() {
             return Err(
                 if reply["error"]["code"].is_i64() && reply.get("result").is_none() {
-                    FAILED
+                    ToolError::Failed
                 } else {
                     lost
                 },
@@ -350,25 +347,28 @@ impl Ready<'_> {
             .rpc("tools/call", json!({"name":name,"arguments":args}), headers)
             .await?;
         match result.get("isError") {
-            Some(Value::Bool(true)) => return Err(FAILED),
+            Some(Value::Bool(true)) => return Err(ToolError::Failed),
             Some(Value::Bool(false)) | None => {}
-            _ => return Err(INVALID),
+            _ => return Err(ToolError::Invalid),
         }
         if let Some(validator) = output
             && !result
                 .get("structuredContent")
                 .is_some_and(|data| validator.is_valid(data))
         {
-            return Err(INVALID);
+            return Err(ToolError::Invalid);
         }
         if let Some(data) = result.get_mut("structuredContent") {
             return Ok(data.take());
         }
-        let parts = result["content"].as_array().ok_or(INVALID)?;
+        let parts = result["content"].as_array().ok_or(ToolError::Invalid)?;
         if let [part] = parts.as_slice()
             && part["type"] == "text"
         {
-            return part["text"].as_str().map(Value::from).ok_or(INVALID);
+            return part["text"]
+                .as_str()
+                .map(Value::from)
+                .ok_or(ToolError::Invalid);
         }
         Ok(result["content"].take())
     }
@@ -401,9 +401,12 @@ impl Remote {
                     Client::System(client) => client,
                 },
             },
-            Transport::Stdio(endpoint) => {
-                Ready::Stdio(endpoint.reserve().await.map_err(|_| UNAVAILABLE)?)
-            }
+            Transport::Stdio(endpoint) => Ready::Stdio(
+                endpoint
+                    .reserve()
+                    .await
+                    .map_err(|_| ToolError::Unavailable)?,
+            ),
         })
     }
 
@@ -426,12 +429,12 @@ impl Remote {
                 .await?
                 .rpc("tools/list", params.clone(), HeaderMap::new())
                 .await?;
-            for tool in list["tools"].as_array_mut().ok_or(INVALID)? {
+            for tool in list["tools"].as_array_mut().ok_or(ToolError::Invalid)? {
                 if tool["name"] != name {
                     continue;
                 }
                 if tool["inputSchema"]["type"] != "object" {
-                    return Err(INVALID);
+                    return Err(ToolError::Invalid);
                 }
                 let schema = tool["inputSchema"].take();
                 let description = self
@@ -442,34 +445,37 @@ impl Remote {
                     Transport::Http { .. } => Mirrors::parse(&schema)?,
                     Transport::Stdio(_) => Mirrors::default(),
                 };
-                let mut contract = Contract::new(id, schema, description).map_err(|_| INVALID)?;
+                let mut contract = Contract::from(
+                    agent::tools::Input::new(id, schema, description)
+                        .map_err(|_| ToolError::Invalid)?,
+                );
                 contract.mirrors = mirrors;
                 contract.output = tool
                     .get("outputSchema")
-                    .map(llm::compile_schema)
+                    .map(inference::llm::compile_schema)
                     .transpose()
-                    .map_err(|_| INVALID)?;
+                    .map_err(|_| ToolError::Invalid)?;
                 let mut digest = Sha256::new();
-                digest.update(contract.definition.to_string());
+                digest.update(contract.input.definition.to_string());
                 digest.update(tool["outputSchema"].to_string());
                 contract.mcp_signature = Some(format!("{:x}", digest.finalize()));
                 return Ok(contract);
             }
-            let cursor = list["nextCursor"].as_str().ok_or(UNAVAILABLE)?;
+            let cursor = list["nextCursor"].as_str().ok_or(ToolError::Unavailable)?;
             if params["cursor"] == cursor {
-                return Err(INVALID);
+                return Err(ToolError::Invalid);
             }
             params["cursor"] = cursor.into();
         }
-        Err(INVALID)
+        Err(ToolError::Invalid)
     }
 }
 async fn read_stream(mut body: ResponseStream) -> Result<Value> {
     let mut decoder = SseDecoder::default();
-    while let Some(bytes) = body.chunk().await.map_err(|_| INVALID)? {
+    while let Some(bytes) = body.chunk().await.map_err(|_| ToolError::Invalid)? {
         for byte in bytes {
             if let Some(data) = decoder.push(byte) {
-                let reply: Value = serde_json::from_slice(&data).map_err(|_| INVALID)?;
+                let reply: Value = serde_json::from_slice(&data).map_err(|_| ToolError::Invalid)?;
                 if reply.get("id").is_none()
                     && reply["jsonrpc"] == "2.0"
                     && reply["method"]
@@ -482,7 +488,7 @@ async fn read_stream(mut body: ResponseStream) -> Result<Value> {
             }
         }
     }
-    Err(INVALID)
+    Err(ToolError::Invalid)
 }
 
 #[cfg(test)]

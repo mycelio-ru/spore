@@ -213,7 +213,7 @@ async fn native_batches_allow_a_peer_without_running_local_microtasks() -> Resul
                 &mut ex.env.ctx,
                 &Default::default(),
                 bindings::ChannelAccess {
-                    id: crate::InstanceId::next(),
+                    id: crate::instance::InstanceId::next(),
                     channels: Default::default(),
                 },
                 Default::default(),

@@ -6,7 +6,7 @@ id = "hackrf"
 backend = "soapy"
 [signal-device.options]
 driver = "hackrf"
-serial = "@SERIAL@"
+serial = "${SPORE_SERIAL}"
 
 [[signal-device]]
 id = "recording"
@@ -51,4 +51,4 @@ policy = "never"
 
 [[instance.vars]]
 rx_hz = 445_975_000
-tx_hz = "@TX_HZ@"
+tx_hz = "${SPORE_TX_HZ}"

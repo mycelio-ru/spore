@@ -1,9 +1,16 @@
-use anyhow::{Result, bail};
+use crate::Result;
+use ffmpeg_sidecar::command::FfmpegCommand;
 use std::{
     process::{Child, ExitStatus},
     sync::{Arc, Condvar, Mutex, Weak},
     time::Duration,
 };
+
+pub(crate) fn ffmpeg() -> FfmpegCommand {
+    let mut command = FfmpegCommand::new_with_path("ffmpeg");
+    command.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    command
+}
 
 #[derive(Default)]
 struct State {
@@ -34,7 +41,7 @@ impl Interrupt {
 
     pub(crate) fn check(&self) -> Result<()> {
         if self.0.state.lock().unwrap().cancelled {
-            bail!("media operation cancelled");
+            return Err(crate::Error::Cancelled);
         }
         Ok(())
     }
@@ -47,7 +54,7 @@ impl Interrupt {
             .wait_timeout_while(state, duration, |s| !s.cancelled)
             .unwrap();
         if state.cancelled {
-            bail!("media operation cancelled");
+            return Err(crate::Error::Cancelled);
         }
         Ok(())
     }
@@ -56,7 +63,7 @@ impl Interrupt {
         let process = Process(Arc::new(Mutex::new(Some(child))));
         let mut state = self.0.state.lock().unwrap();
         if state.cancelled {
-            bail!("media operation cancelled");
+            return Err(crate::Error::Cancelled);
         }
         state.child = Arc::downgrade(&process.0);
         Ok(process)

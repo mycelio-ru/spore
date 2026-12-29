@@ -4,31 +4,23 @@ version = { workspace = true }
 edition = { workspace = true }
 publish = false
 
-[features]
-metrics-push = ["metrics-protobuf", "cli/metrics-push"]
-metrics-protobuf = ["cli/metrics-protobuf"]
-coarse-timer = ["cli/coarse-timer"]
-process = ["cli/process"]
-default = ["metrics-protobuf", "cuda", "cli/cuda"]
-cuda = ["cli/cuda"]
-
 [dependencies]
-inference = { path = "../inference" }
-cli = { path = "../cli", default-features = false }
-tokio = { workspace = true }
-anyhow = { workspace = true }
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
+inference.workspace = true
+cli.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 [dev-dependencies]
 futures-util.workspace = true
 tokio-tungstenite.workspace = true
-spore-http = { path = "../spore-http" }
+http.workspace = true
 serde_json.workspace = true
 yaml_serde.workspace = true
-tempfile = "3"
-toml = { workspace = true }
+tempfile.workspace = true
+toml.workspace = true
 axum.workspace = true
 prometheus.workspace = true
 protobuf.workspace = true
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+rcgen = { workspace = true, features = ["aws_lc_rs"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs"] }

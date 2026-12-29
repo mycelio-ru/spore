@@ -1,6 +1,8 @@
-use crate::module::Module;
+use crate::Result;
+use crate::module::{JsOptions, Module};
 use crate::scheduler::RestartConfig;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -19,7 +21,7 @@ impl Default for Scale {
 pub struct InstanceGroup {
     pub id: String,
     pub module: Arc<Module>,
-    pub js: crate::module::JsOptions,
+    pub js: JsOptions,
     pub vars: toml::Table,
     pub scale: Scale,
     pub restart: RestartConfig,
@@ -34,6 +36,12 @@ pub struct Instance {
     pub group_id: String,
 }
 
+impl From<InstanceId> for u64 {
+    fn from(id: InstanceId) -> Self {
+        id.0
+    }
+}
+
 impl InstanceId {
     /// Allocates a unique ID for a running instance or a native channel worker.
     pub fn next() -> Self {
@@ -46,6 +54,30 @@ impl InstanceId {
 }
 
 impl InstanceGroup {
+    pub fn resolve(
+        id: &str,
+        module: &str,
+        modules: &BTreeMap<String, Arc<Module>>,
+        js: JsOptions,
+    ) -> Result<Self> {
+        if id.trim().is_empty() {
+            return Err(crate::Error::GroupId);
+        }
+        let module = modules.get(module).ok_or_else(|| {
+            crate::Error::ModuleUnknown({
+                format!("instance group '{id}' references unknown module '{module}'")
+            })
+        })?;
+        Ok(Self {
+            id: id.into(),
+            module: module.clone(),
+            js: module.js.narrow(js)?,
+            vars: Default::default(),
+            scale: Default::default(),
+            restart: Default::default(),
+        })
+    }
+
     pub fn new_instance(&self) -> Instance {
         Instance {
             id: InstanceId::next(),

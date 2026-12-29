@@ -1,4 +1,5 @@
 use super::{ContextField, Registry, Target, bindings};
+use crate::errors::ToolError;
 use crate::instance::InstanceId;
 use boa_engine::{Context, JsValue, Module, js_string, object::builtins::JsPromise};
 use serde_json::Value;
@@ -10,7 +11,7 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot};
 
-type Reply<T> = Result<T, &'static str>;
+type Reply<T> = Result<T, ToolError>;
 pub(crate) type Inbox = mpsc::Receiver<Ticket>;
 
 #[derive(Clone)]
@@ -81,10 +82,10 @@ impl Endpoint {
                 ready,
             })
             .await
-            .map_err(|_| "TOOL_UNAVAILABLE")?;
-        let ready = rx.await.map_err(|_| "TOOL_UNAVAILABLE")??;
+            .map_err(|_| ToolError::Unavailable)?;
+        let ready = rx.await.map_err(|_| ToolError::Unavailable)??;
         if ready.0.is_closed() {
-            return Err("TOOL_UNAVAILABLE");
+            return Err(ToolError::Unavailable);
         }
         Ok(ready)
     }
@@ -106,10 +107,10 @@ impl Ready {
                 call: Arc::downgrade(&remote),
                 reply,
             })
-            .map_err(|_| "TOOL_UNAVAILABLE")?;
+            .map_err(|_| ToolError::Unavailable)?;
         loop {
             tokio::select! {
-                result = &mut result => return result.map_err(|_| "UNKNOWN_TOOL_RESULT")?,
+                result = &mut result => return result.map_err(|_| ToolError::Unknown)?,
                 Some(request) = requests.recv() => request(call),
             }
         }
@@ -126,7 +127,7 @@ impl Ticket {
             .ok()
             .and_then(|v| v.as_callable())
         else {
-            let _ = self.ready.send(Err("TOOL_UNAVAILABLE"));
+            let _ = self.ready.send(Err(ToolError::Unavailable));
             return;
         };
         let (start, request) = oneshot::channel();
@@ -142,26 +143,25 @@ impl Ticket {
                     .call
                     .upgrade()
                     .filter(|c| c.active())
-                    .ok_or("TOOL_CANCELLED")?;
+                    .ok_or(ToolError::Cancelled)?;
                 let ctx = &mut ctx.borrow_mut();
-                let mut args = vec![
-                    JsValue::from_json(&request.args, ctx).map_err(|_| "TOOL_INVALID_ARGUMENTS")?,
-                ];
+                let mut args =
+                    vec![JsValue::from_json(&request.args, ctx).map_err(|_| ToolError::Arguments)?];
                 args.extend(
                     call.context(&request.fields, ctx)
-                        .map_err(|_| "TOOL_EXECUTION_FAILED")?,
+                        .map_err(|_| ToolError::Failed)?,
                 );
                 drop(call);
                 let value = target
                     .call(&JsValue::undefined(), &args, ctx)
-                    .map_err(|_| "TOOL_EXECUTION_FAILED")?;
+                    .map_err(|_| ToolError::Failed)?;
                 JsPromise::resolve(value, ctx)
                     .and_then(|p| p.into_js_future(ctx))
-                    .map_err(|_| "TOOL_EXECUTION_FAILED")?
+                    .map_err(|_| ToolError::Failed)?
             };
             // A caller timeout cannot unwind JS. Keep the instance busy until settlement.
-            let value = promise.await.map_err(|_| "TOOL_EXECUTION_FAILED")?;
-            bindings::tree(&value, &mut ctx.borrow_mut()).map_err(|_| "TOOL_INVALID_RESULT")
+            let value = promise.await.map_err(|_| ToolError::Failed)?;
+            bindings::tree(&value, &mut ctx.borrow_mut()).map_err(|_| ToolError::Invalid)
         }
         .await;
         let _ = request.reply.send(result);

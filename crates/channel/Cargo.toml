@@ -6,4 +6,5 @@ publish = false
 
 [dependencies]
 prometheus.workspace = true
+thiserror.workspace = true
 tokio.workspace = true

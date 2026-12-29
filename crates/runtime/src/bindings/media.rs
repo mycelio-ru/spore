@@ -1,5 +1,5 @@
 use super::{grabber, image, recorder};
-use anyhow::Result;
+use crate::Result;
 use boa_engine::{
     Context, JsArgs, JsData, JsNativeError, JsResult, JsValue, NativeFunction,
     class::Class,
@@ -38,7 +38,7 @@ pub(super) struct Session {
     interrupt: Interrupt,
     busy: Cell<bool>,
     closing: Cell<bool>,
-    finished: watch::Receiver<Option<Result<(), String>>>,
+    finished: watch::Receiver<Option<Result<(), Arc<crate::Error>>>>,
 }
 
 impl Session {
@@ -51,7 +51,7 @@ impl Session {
             .name("spore-media".into())
             .spawn(move || {
                 let result = run_worker(rx, url, fps, token);
-                done.send_replace(Some(result.map_err(|e| e.to_string())));
+                done.send_replace(Some(result.map_err(Arc::new)));
             })?;
         Ok(Rc::new(Self {
             kind,
@@ -84,7 +84,7 @@ impl Session {
             .as_ref()
             .unwrap()
             .clone();
-        result.map_err(anyhow::Error::msg)
+        result.map_err(crate::Error::MediaWorker)
     }
 }
 
@@ -98,7 +98,7 @@ fn run_worker(rx: mpsc::Receiver<Command>, url: String, fps: u32, token: Interru
                     if grabber.is_none() {
                         grabber = Some(Grabber::connect(&url, &token)?);
                     }
-                    grabber.as_mut().unwrap().grab()
+                    Ok(grabber.as_mut().unwrap().grab()?)
                 })();
                 let _ = reply.send(result);
             }
@@ -112,7 +112,7 @@ fn run_worker(rx: mpsc::Receiver<Command>, url: String, fps: u32, token: Interru
                 })();
                 let _ = reply.send(result);
             }
-            Command::Close => return recorder.as_mut().map_or(Ok(()), Recorder::close),
+            Command::Close => return recorder.as_mut().map_or(Ok(()), |r| Ok(r.close()?)),
             Command::Abort => break,
         }
     }
@@ -141,7 +141,7 @@ impl Sessions {
                     s.finish(true);
                 }
                 tokio::time::timeout(Duration::from_secs(2), wait()).await?;
-                anyhow::bail!("media shutdown timed out");
+                return Err(crate::Error::MediaShutdown);
             }
         };
         for (result, implicit) in results.into_iter().zip(implicit) {

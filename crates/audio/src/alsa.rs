@@ -1,5 +1,5 @@
+use crate::{Error, Result};
 use crate::{PcmFormat, PcmMode};
-use anyhow::{Result, bail, ensure};
 use std::ffi::{CStr, CString, c_char, c_int, c_long, c_ulong, c_void};
 
 type Handle = *mut c_void;
@@ -55,7 +55,7 @@ impl Api {
     fn check(&self, status: c_int) -> Result<()> {
         if status < 0 {
             let msg = unsafe { CStr::from_ptr((self.snd_strerror)(status)) };
-            bail!("ALSA: {}", msg.to_string_lossy());
+            return Err(Error::Alsa(msg.to_string_lossy().into_owned()));
         }
         Ok(())
     }
@@ -132,10 +132,9 @@ impl Pcm {
             (api.snd_pcm_hw_params_free)(params);
             result?;
         }
-        ensure!(
-            format == expected && channels == mode.channels && rate == mode.sample_rate_hz,
-            "unexpected ALSA mode: format {format}, {channels} ch, {rate} Hz"
-        );
+        if !(format == expected && channels == mode.channels && rate == mode.sample_rate_hz) {
+            return Err(Error::UnexpectedMode(format, channels, rate));
+        }
         Ok(())
     }
 
@@ -143,7 +142,9 @@ impl Pcm {
         let (mut size, mut period) = (0, 0);
         self.api
             .check(unsafe { (self.api.snd_pcm_get_params)(self.handle, &mut size, &mut period) })?;
-        ensure!(period > 0 && period <= size, "invalid ALSA period");
+        if !(period > 0 && period <= size) {
+            return Err(Error::InvalidPeriod);
+        }
         Ok(period as usize)
     }
 
@@ -153,10 +154,9 @@ impl Pcm {
     }
 
     fn frames(&self, len: usize) -> Result<c_ulong> {
-        ensure!(
-            len > 0 && len.is_multiple_of(self.width),
-            "expected whole PCM frames"
-        );
+        if !(len > 0 && len.is_multiple_of(self.width)) {
+            return Err(Error::PartialFrame);
+        }
         Ok((len / self.width).try_into()?)
     }
 
@@ -164,7 +164,9 @@ impl Pcm {
         let frames = self.frames(bytes.len())?;
         let n = unsafe { (self.api.snd_pcm_readi)(self.handle, bytes.as_mut_ptr().cast(), frames) };
         if n > 0 {
-            ensure!(n as c_ulong <= frames, "invalid ALSA read count");
+            if n as c_ulong > frames {
+                return Err(Error::ReadCount);
+            }
             return Ok(n as usize);
         }
         let status = match n as c_int {
@@ -188,7 +190,9 @@ impl Pcm {
         let frames = self.frames(bytes.len())?;
         let n = unsafe { (self.api.snd_pcm_writei)(self.handle, bytes.as_ptr().cast(), frames) };
         if n > 0 {
-            ensure!(n as c_ulong <= frames, "invalid ALSA write count");
+            if n as c_ulong > frames {
+                return Err(Error::WriteCount);
+            }
             return Ok(n as usize);
         }
         let status = match n as c_int {

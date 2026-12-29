@@ -31,7 +31,7 @@ module = "producer"
 [[instance.scheduler]]
 min = 1
 max = 1
-restart = { policy = "always", delay_ms = 5000, max_retries = 1 }
+restart = { policy = "always", delay = "5s", max_retries = 1 }
 
 [[instance]]
 id = "consumer"

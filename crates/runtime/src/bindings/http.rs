@@ -5,8 +5,8 @@ use boa_engine::{
     class::Class, js_string, object::builtins::JsUint8Array,
 };
 use boa_gc::{Finalize, Trace};
+use http::http::{HeaderMap, Response, StatusCode, header};
 use serde_json::json;
-use spore_http::http::{HeaderMap, Response, StatusCode, header};
 
 #[derive(Trace, Finalize, JsData)]
 struct DecodeError;
@@ -162,7 +162,7 @@ pub(crate) fn response(value: JsValue, ctx: &mut Context) -> JsResult<Response<R
 
 pub(super) fn outgoing_headers(obj: &JsObject, ctx: &mut Context) -> JsResult<HeaderMap> {
     let fields = obj.get(js_string!("headers"), ctx)?;
-    crate::config::http::headers(if fields.is_undefined() {
+    ::http::parse_headers(if fields.is_undefined() {
         None
     } else {
         Some(codec::tree(&fields, ctx)?)

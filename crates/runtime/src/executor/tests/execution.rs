@@ -234,7 +234,7 @@ async fn exports_reject_foreign_calls_and_retire_interrupted_session() -> Result
                 id: "1".into(),
                 task: None,
                 store: Default::default(),
-                scope: crate::execution::ExecutionContext::current(),
+                scope: ExecutionContext::current(),
             }),
             &mut env.ctx,
         )?

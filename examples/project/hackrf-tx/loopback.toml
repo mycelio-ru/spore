@@ -26,7 +26,7 @@ path = "loopback.sigmf-data"
 id = "nfm"
 path = "libnfm.so"
 [signal-processor.params]
-freq_hz = 0
+freq = "0Hz"
 
 [[channel]]
 id = "input"

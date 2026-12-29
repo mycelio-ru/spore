@@ -300,22 +300,18 @@ impl Class for Metric {
             0,
             NativeFunction::from_fn_ptr(|_, _, ctx| {
                 Ok(boa_engine::object::ObjectInitializer::new(ctx)
-                    .property(
-                        js_string!("protobuf"),
-                        cfg!(feature = "metrics-protobuf"),
-                        Attribute::all(),
-                    )
+                    .property(js_string!("protobuf"), true, Attribute::all())
                     .property(
                         js_string!("process"),
-                        cfg!(all(feature = "process", target_os = "linux")),
+                        cfg!(target_os = "linux"),
                         Attribute::all(),
                     )
+                    .property(js_string!("push"), true, Attribute::all())
                     .property(
-                        js_string!("push"),
-                        cfg!(feature = "metrics-push"),
+                        js_string!("coarseTimer"),
+                        cfg!(target_os = "linux"),
                         Attribute::all(),
                     )
-                    .property(js_string!("coarseTimer"), timer::COARSE, Attribute::all())
                     .build()
                     .into())
             }),

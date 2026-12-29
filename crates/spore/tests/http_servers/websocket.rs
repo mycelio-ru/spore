@@ -78,7 +78,7 @@ id="app"
 module="routes"
 listen="{api}"
 max_in_flight=1
-timeout_ms=400
+timeout='400ms'
 [[http-server.endpoint]]
 method="GET"
 path="/events/{{name}}"
@@ -87,13 +87,13 @@ handler="http"
 path="/events/{{id}}"
 handler="events"
 max_sessions=1
-max_message_bytes=16
+max_message_size='16B'
 [[http-client]]
 id="api"
 base_url="http://{api}/events/"
-max_response_bytes=16
+max_response_size='16B'
 headers={{X-Project="test",Origin="https://admin.example"}}
-timeout_ms=400
+timeout='400ms'
 [[instance]]
 id="probe"
 module="probe"

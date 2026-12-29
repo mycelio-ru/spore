@@ -28,7 +28,7 @@ cargo run -p spore -- --config examples/project/llm/agent.toml serve
 Для проверки без внешней модели запустите следующий тест. Локальный сервер передаёт аргументы функции в двух фрагментах SSE. Тест проверяет авторизацию на обоих шагах, исходный `tool_call_id` и количество товара в запросе продолжения.
 
 ```sh
-cargo test -p runtime --test chat stock_agent_example_round_trips_streamed_tool_calls
+cargo test -p server --test chat stock_agent_example_round_trips_streamed_tool_calls
 ```
 
 ## Прямые вызовы model.chat и Tool.get
@@ -41,4 +41,4 @@ cargo run -p spore -- --config examples/project/llm/config.toml serve
 
 [main.js](main.js) делает до двух запросов. Первый должен вернуть один вызов `check_stock` для артикула `A-17`. [inventory.js](inventory.js) возвращает остаток из тестовой таблицы. Второй запрос передаёт модели полученное значение и исходный ID вызова. Пример сверяет JSON с данными инструмента и при успехе выводит `Stock A-17 37`. Повторы запросов и перезапуск инстанса отключены.
 
-Это прямые вызовы из JS без агентского цикла. Для проверки без внешней модели запустите `cargo test -p runtime --test chat stock_example_round_trips_a_registered_tool`.
+Это прямые вызовы из JS без агентского цикла. Для проверки без внешней модели запустите `cargo test -p server --test chat stock_example_round_trips_a_registered_tool`.

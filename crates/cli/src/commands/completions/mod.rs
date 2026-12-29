@@ -1,12 +1,11 @@
 use clap::CommandFactory;
-use clap_complete::{generate, Shell};
+use clap_complete::{Shell, generate};
 use std::io;
-use anyhow::Result;
 
 use crate::cli::Cli;
 
-pub fn run(shell: Shell) -> Result<()> {
+pub fn run(shell: Shell) {
     let mut cmd = Cli::command();
     let name = cmd.get_name().to_string();
-    Ok(generate(shell, &mut cmd, name, &mut io::stdout()))
+    generate(shell, &mut cmd, name, &mut io::stdout());
 }

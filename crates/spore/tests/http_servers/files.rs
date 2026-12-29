@@ -67,7 +67,7 @@ fallback="index.html"
     )
     .await;
 
-    let client = spore_http::client(WAIT).unwrap();
+    let client = http::client(WAIT).unwrap();
     let base = format!("http://{addr}");
     for (path, ty, data) in [
         ("/admin/", "text/html", html),
@@ -92,10 +92,7 @@ fallback="index.html"
         ),
     ] {
         let url = format!("{base}{path}");
-        for method in [
-            spore_http::http::Method::GET,
-            spore_http::http::Method::HEAD,
-        ] {
+        for method in [http::http::Method::GET, http::http::Method::HEAD] {
             let response = client
                 .request(method.clone(), &url)
                 .header("Accept", "text/html")
@@ -107,7 +104,7 @@ fallback="index.html"
             assert_eq!(response.headers()["content-length"], data.len().to_string());
             assert_eq!(
                 response.text().await.unwrap(),
-                if method == spore_http::http::Method::HEAD {
+                if method == http::http::Method::HEAD {
                     ""
                 } else {
                     data
@@ -227,7 +224,7 @@ format=["json"]
 "#,
     )
     .await;
-    let client = spore_http::client(WAIT).unwrap();
+    let client = http::client(WAIT).unwrap();
     let base = format!("http://{addr}");
     assert_eq!(
         client

@@ -229,7 +229,7 @@ fn pin_or_delete(
             if let Some(notes) = scratch {
                 notes
                     .pin_or_delete(&entry.id, entry.version, pin)
-                    .map_err(|e| e.into_js(&mut ctx.borrow_mut()))?;
+                    .map_err(|e| errors::into_js(e, &mut ctx.borrow_mut()))?;
                 return Ok(JsValue::undefined());
             }
             let db = registry(&ctx.borrow());
@@ -242,7 +242,7 @@ fn pin_or_delete(
                 pin,
             )
             .await
-            .map_err(|e| e.into_js(&mut ctx.borrow_mut()))?;
+            .map_err(|e| errors::into_js(e, &mut ctx.borrow_mut()))?;
             Ok(JsValue::undefined())
         },
         ctx,
@@ -291,7 +291,7 @@ fn publish(entries: Entries, change: Change, ctx: &mut Context) -> JsResult<JsVa
             if let Some(notes) = scratch {
                 let (id, version) = notes
                     .publish(change)
-                    .map_err(|e| e.into_js(&mut ctx.borrow_mut()))?;
+                    .map_err(|e| errors::into_js(e, &mut ctx.borrow_mut()))?;
                 return entries.handle(&id, version, version, &mut ctx.borrow_mut());
             }
             let db = registry(&ctx.borrow());
@@ -304,7 +304,7 @@ fn publish(entries: Entries, change: Change, ctx: &mut Context) -> JsResult<JsVa
             }
             let result = db.publish(&entries.0, &policy, revision, change).await;
             let mut ctx = ctx.borrow_mut();
-            let (id, version) = result.map_err(|e| e.into_js(&mut ctx))?;
+            let (id, version) = result.map_err(|e| errors::into_js(e, &mut ctx))?;
             entries.handle(&id, version, version, &mut ctx)
         },
         ctx,

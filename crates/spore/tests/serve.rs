@@ -1,18 +1,26 @@
+mod support;
 use std::path::Path;
 use std::process::Output;
 use std::time::Duration;
 use tokio::process::Command;
 
 async fn serve(config: &str) -> Output {
+    let output = run_server(config).await;
+    let log = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !log.contains("retry=false"),
+        "unexpected instance failure: {log}"
+    );
+    output
+}
+
+async fn run_server(config: &str) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_spore"));
     command
         .kill_on_drop(true)
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"))
         .args(["serve", "--config", config]);
-    tokio::time::timeout(Duration::from_secs(10), command.output())
-        .await
-        .expect("spore serve timed out")
-        .unwrap()
+    support::until_idle(&mut command, Duration::from_secs(15)).await
 }
 
 #[tokio::test]
@@ -56,16 +64,42 @@ async fn invalid_database_settings_fail_before_startup_and_hide_credentials() {
 }
 
 #[tokio::test]
-async fn rejected_module_reports_failure_after_the_last_retry() {
-    let output = serve("executor/failure.toml").await;
-    assert!(!output.status.success());
+async fn rejected_module_reports_failure_and_server_waits_for_shutdown() {
+    let output = run_server("executor/failure.toml").await;
+    assert!(output.status.success());
     let log = String::from_utf8_lossy(&output.stdout);
     assert_eq!(log.matches("Starting instance").count(), 2, "{log}");
-    let error = String::from_utf8_lossy(&output.stderr);
     assert!(
-        error.contains("worker failed") && error.contains("group 'broken'"),
-        "{error}"
+        log.contains("worker failed")
+            && log.contains("group 'broken'")
+            && log.contains("retry=false"),
+        "{log}"
     );
+}
+
+#[tokio::test]
+async fn idle_server_does_not_execute_registered_modules() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        dir.path().join("app.js"),
+        "throw Error('unexpected launch')",
+    )
+    .unwrap();
+    for module in ["", "[[module]]\nname='app'\nentrypoint='app.js'"] {
+        std::fs::write(&config, format!("[logging]\nlevel='info'\n{module}")).unwrap();
+        let output = serve(config.to_str().unwrap()).await;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !log.contains("Starting instance") && !log.contains("unexpected launch"),
+            "{log}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -287,9 +321,13 @@ throw Error("abort this instance");
 "#,
     )
     .unwrap();
-    let run = serve(config.to_str().unwrap()).await;
-    assert!(!run.status.success());
-    assert!(String::from_utf8_lossy(&run.stderr).contains("abort this instance"));
+    let run = run_server(config.to_str().unwrap()).await;
+    assert!(run.status.success());
+    let log = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        log.contains("abort this instance") && log.contains("retry=false"),
+        "{log}"
+    );
     assert!(!failed.exists());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
 }
@@ -516,7 +554,7 @@ module="peer"
 [[instance.scheduler]]
 min=1
 max=1
-restart = {{ policy = "on_failure", delay_ms = 0, max_retries = 1 }}
+restart = {{ policy = "on_failure", delay = '0ms', max_retries = 1 }}
 [[module]]
 name="client"
 entrypoint="client.js"
@@ -535,22 +573,10 @@ restart = {{ policy = "never" }}
         ),
     )
     .unwrap();
-    let log_file = dir.path().join("serve.log");
-    let log = std::fs::File::create(&log_file).unwrap();
-    let status = tokio::time::timeout(
-        Duration::from_secs(15),
-        Command::new(env!("CARGO_BIN_EXE_spore"))
-            .kill_on_drop(true)
-            .args(["serve", "--config"])
-            .arg(&config)
-            .stdout(log.try_clone().unwrap())
-            .stderr(log)
-            .status(),
-    )
-    .await;
-    let log = std::fs::read_to_string(log_file).unwrap();
+    let output = serve(config.to_str().unwrap()).await;
+    let log = String::from_utf8_lossy(&output.stdout);
     assert!(
-        matches!(status, Ok(Ok(status)) if status.success())
+        output.status.success()
             && log.contains("database contract completed")
             && log.contains("database peer restarted"),
         "{log}"
@@ -576,8 +602,8 @@ module_dir="."
 id="idle"
 mode="external"
 endpoint="ws://127.0.0.1:1"
-username_env="SPORE_DB_IDLE_TEST_USER"
-password_env="SPORE_DB_IDLE_TEST_PASS"
+username="${SPORE_DB_IDLE_TEST_USER}"
+password="${SPORE_DB_IDLE_TEST_PASS}"
 [[module]]
 name="idle"
 entrypoint="main.js"
@@ -592,7 +618,7 @@ max=1
     .unwrap();
     let run = Command::new(env!("CARGO_BIN_EXE_spore"))
         .env_remove("SPORE_DB_IDLE_TEST_USER")
-        .env_remove("SPORE_DB_IDLE_TEST_PASS")
+        .env("SPORE_DB_IDLE_TEST_PASS", "test-only")
         .args(["serve", "--config"])
         .arg(config)
         .output()
@@ -601,7 +627,7 @@ max=1
     let error = String::from_utf8_lossy(&run.stderr);
     assert!(
         !run.status.success()
-            && error.contains("idle")
+            && error.contains("database.username")
             && error.contains("SPORE_DB_IDLE_TEST_USER"),
         "{error}"
     );
@@ -735,13 +761,13 @@ restart = {{ policy = "never" }}
 
 #[cfg(unix)]
 #[tokio::test]
-async fn signal_graph_delivers_final_pcm_and_exits_after_eof() {
+async fn signal_graph_delivers_final_pcm_and_becomes_idle_after_eof() {
     let dir = tempfile::tempdir().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let cc = std::process::Command::new("cc")
         .args(["-std=c11", "-shared", "-fPIC", "-I"])
         .arg(root.join("../signal/processor/abi/include"))
-        .arg(root.join("../runtime/tests/fixtures/dsp/generator.c"))
+        .arg(root.join("../server/tests/fixtures/dsp/generator.c"))
         .arg("-o")
         .arg(dir.path().join("generator.so"))
         .output()

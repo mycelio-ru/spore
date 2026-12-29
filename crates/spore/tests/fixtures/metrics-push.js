@@ -11,15 +11,13 @@ async function rejects(promise, diagnostic) {
 const caps = Metric.capabilities();
 if (Object.keys(caps).sort().join() !== "coarseTimer,process,protobuf,push")
     throw Error("incomplete capabilities");
-if (!caps.push) {
-    await rejects(va.push({job:"probe"}), "metrics-push");
-    let unavailable = false;
-    try { Metric.hostnameGroupingKey(); } catch (e) { unavailable = String(e).includes("metrics-push"); }
-    if (!unavailable) throw Error("hostname capability");
-} else if (!Instance.getVar("configured")) {
+if (!caps.push || !caps.protobuf || !Metric.hostnameGroupingKey().instance)
+    throw Error("missing push capability");
+if (caps.process !== Instance.getVar("linux") || caps.coarseTimer !== Instance.getVar("linux"))
+    throw Error("unexpected platform capabilities");
+if (!Instance.getVar("configured")) {
     await rejects(va.push({job:"probe"}), "system.metrics.push");
 } else {
-    if (!caps.protobuf || !Metric.hostnameGroupingKey().instance) throw Error("missing push capability");
     const count = va.intCounter("observations_total", opts);
     count.incBy(2);
     system.intCounter("observations_total", opts).inc();

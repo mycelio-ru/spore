@@ -1,3 +1,5 @@
+mod errors;
+pub use errors::Error;
 mod cli;
 mod commands;
 

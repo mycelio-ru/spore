@@ -1,9 +1,8 @@
-use crate::config::Config;
 use crate::instance::{Instance, InstanceGroup, InstanceId};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RestartPolicy {
     Never,
@@ -11,7 +10,7 @@ pub enum RestartPolicy {
     Always,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RestartConfig {
     pub policy: RestartPolicy,
@@ -42,29 +41,33 @@ enum State {
     Running(InstanceId),
 }
 
-struct Slot<'a> {
-    group: &'a InstanceGroup,
+struct Slot {
+    group_id: String,
+    restart: RestartConfig,
     state: State,
     retries_left: u32,
 }
 
-pub struct Scheduler<'a> {
-    slots: Vec<Slot<'a>>,
+pub struct Scheduler {
+    slots: Vec<Slot>,
 }
 
-impl<'a> Scheduler<'a> {
-    pub fn new(config: &'a Config, now: Instant) -> Self {
-        let mut slots = Vec::new();
-        for group in config.groups.values() {
-            for _ in 0..group.scale.min {
-                slots.push(Slot {
-                    group,
-                    state: State::Pending(now),
-                    retries_left: group.restart.max_retries,
-                });
-            }
+impl Scheduler {
+    pub fn new<'a>(groups: impl IntoIterator<Item = &'a InstanceGroup>, now: Instant) -> Self {
+        let mut scheduler = Self { slots: Vec::new() };
+        for group in groups {
+            scheduler.add(group, now);
         }
-        Self { slots }
+        scheduler
+    }
+
+    pub(crate) fn add(&mut self, group: &InstanceGroup, now: Instant) {
+        self.slots.extend((0..group.scale.min).map(|_| Slot {
+            group_id: group.id.clone(),
+            restart: group.restart.clone(),
+            state: State::Pending(now),
+            retries_left: group.restart.max_retries,
+        }));
     }
 
     /// Earliest time at which the executor should poll for a start.
@@ -86,7 +89,10 @@ impl<'a> Scheduler<'a> {
             if let State::Pending(at) = slot.state
                 && at <= now
             {
-                let instance = slot.group.new_instance();
+                let instance = Instance {
+                    id: InstanceId::next(),
+                    group_id: slot.group_id.clone(),
+                };
                 slot.state = State::Running(instance.id);
                 starts.push(instance);
             }
@@ -104,7 +110,7 @@ impl<'a> Scheduler<'a> {
             return false;
         };
         let slot = &mut self.slots[index];
-        let restart = &slot.group.restart;
+        let restart = &slot.restart;
         let retry = match restart.policy {
             RestartPolicy::Never => false,
             RestartPolicy::OnFailure => reason == ExitReason::Failed,

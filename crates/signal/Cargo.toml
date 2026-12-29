@@ -5,16 +5,20 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-signal-processor-abi = { path = "processor/abi" }
+thiserror.workspace = true
+signal-processor-abi.workspace = true
 tokio.workspace = true
-anyhow.workspace = true
-audio = { path = "../audio" }
-channel = { path = "../channel" }
+audio.workspace = true
+channel.workspace = true
 futures-lite.workspace = true
 futures-util.workspace = true
 libloading.workspace = true
-native-api = { path = "../native-api" }
+native-api.workspace = true
+parse-size.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true

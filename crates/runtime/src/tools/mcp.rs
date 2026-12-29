@@ -1,12 +1,11 @@
 use super::{Access, ExecutionContext, Resources, Selection};
 use crate::http::{HttpRequest, Reply, ReplyBody};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use http::http::{HeaderMap, Response, StatusCode, header};
 use serde_json::{Value, json};
-use spore_http::http::{HeaderMap, Response, StatusCode, header};
 
 pub(super) mod client;
 mod stdio;
-pub(super) use client::{Connection, Remote};
 
 const VERSION: &str = "2026-07-28";
 
@@ -45,7 +44,7 @@ fn response(status: StatusCode, id: Option<&Value>, mut body: Value) -> Reply {
 impl crate::Runtime {
     pub(crate) async fn serve_mcp(
         &self,
-        route: &crate::config::http::McpRoute,
+        route: &crate::http::McpRoute,
         caller: &Access,
         request: HttpRequest,
         resources: &Resources,

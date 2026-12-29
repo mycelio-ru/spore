@@ -1,10 +1,9 @@
 pub(crate) mod callback;
 pub(crate) mod entities;
 pub(crate) mod family;
-#[cfg(feature = "metrics-push")]
 pub(crate) mod push;
 pub mod wire;
-use anyhow::{Context, Result, ensure};
+use crate::Result;
 use family::{Definition, Family, Stored};
 use prometheus::{
     IntGauge, Registry,
@@ -18,7 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 #[derive(Default, Deserialize)]
-pub(crate) struct SystemConfig {
+pub struct SystemConfig {
     #[serde(default)]
     pub metrics: ExportConfig,
 }
@@ -59,11 +58,10 @@ impl ExportConfig {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(not(feature = "metrics-push"), allow(dead_code))]
 pub(crate) struct PushConfig {
     url: String,
     username: Option<String>,
-    password_env: Option<String>,
+    password: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -113,10 +111,9 @@ impl MetricRegistry {
             Vec::new(),
             labels.clone(),
         )?;
-        ensure!(
-            !labels.keys().any(|name| name.starts_with("__")),
-            "reserved registry label"
-        );
+        if labels.keys().any(|name| name.starts_with("__")) {
+            return Err(crate::Error::ReservedLabel);
+        }
         Ok(Self {
             registrations: Mutex::default(),
             registries: OnceLock::new(),
@@ -134,25 +131,25 @@ impl MetricRegistry {
                 .map(String::as_str)
                 .chain(desc.const_label_pairs.iter().map(|label| label.name()))
             {
-                ensure!(
-                    !self.labels.contains_key(label),
-                    "registry label '{label}' conflicts with family '{}'",
-                    desc.fq_name
-                );
+                if self.labels.contains_key(label) {
+                    return Err(crate::Error::RegistryConflict(format!(
+                        "registry label '{label}' conflicts with family '{}'",
+                        desc.fq_name
+                    )));
+                }
             }
         }
         let names: Vec<_> = collector.desc().iter().map(|d| d.fq_name.clone()).collect();
         let mut registrations = self.registrations.lock().unwrap();
-        ensure!(
-            names
-                .iter()
-                .all(|n| !registrations.applications.contains_key(n)
-                    && !registrations
-                        .callbacks
-                        .values()
-                        .any(|c| c.descriptors.iter().any(|d| d.fq_name == *n))),
-            "native metric conflicts with application family"
-        );
+        if !(names.iter().all(|n| {
+            !registrations.applications.contains_key(n)
+                && !registrations
+                    .callbacks
+                    .values()
+                    .any(|c| c.descriptors.iter().any(|d| d.fq_name == *n))
+        })) {
+            return Err(crate::Error::NativeConflict);
+        };
         self.registries().native.register(collector)?;
         registrations.native.extend(names);
         Ok(())
@@ -178,28 +175,30 @@ impl MetricRegistry {
 
     fn insert_application(&self, entries: &mut Registrations, family: &Stored) -> Result<()> {
         let d = &family.0.definition;
-        ensure!(
-            !d.name.starts_with("spore_") && !entries.native.contains(&d.name),
-            "native metric '{}' is read-only",
-            d.name
-        );
-        ensure!(
-            d.labels
-                .iter()
-                .chain(d.constants.keys())
-                .all(|n| !self.labels.contains_key(n)),
-            "registry and family have overlapping labels"
-        );
-        ensure!(
-            d.kind != family::Kind::Histogram || !self.labels.contains_key("le"),
-            "reserved histogram label 'le'"
-        );
-        if let Some(current) = entries.applications.get(&d.name).and_then(|f| f.first()) {
-            ensure!(
-                current.0.definition.compatible(d),
-                "incompatible definition of '{}'",
+        if !(!d.name.starts_with("spore_") && !entries.native.contains(&d.name)) {
+            return Err(crate::Error::ReadOnly(format!(
+                "native metric '{}' is read-only",
                 d.name
-            );
+            )));
+        }
+        if !(d
+            .labels
+            .iter()
+            .chain(d.constants.keys())
+            .all(|n| !self.labels.contains_key(n)))
+        {
+            return Err(crate::Error::LabelOverlap);
+        };
+        if !(d.kind != family::Kind::Histogram || !self.labels.contains_key("le")) {
+            return Err(crate::Error::HistogramLabel);
+        }
+        if let Some(current) = entries.applications.get(&d.name).and_then(|f| f.first()) {
+            if !current.0.definition.compatible(d) {
+                return Err(crate::Error::Definition(format!(
+                    "incompatible definition of '{}'",
+                    d.name
+                )));
+            }
         }
         for desc in entries.callbacks.values().flat_map(|cb| &cb.descriptors) {
             callback::compatible(desc, family.desc()[0])?;
@@ -221,11 +220,11 @@ impl MetricRegistry {
         let families = entries
             .applications
             .get_mut(name)
-            .context("collector is not registered here")?;
+            .ok_or(crate::Error::NotRegistered)?;
         let index = families
             .iter()
             .position(|f| Arc::ptr_eq(&f.0, &family.0))
-            .context("collector is not registered here")?;
+            .ok_or(crate::Error::NotRegistered)?;
         self.registries()
             .application
             .unregister(Box::new(family.clone()))?;
@@ -329,7 +328,7 @@ impl Entity {
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Binding {
+pub struct Binding {
     registry: Option<String>,
     collect: Option<Vec<String>>,
 }
@@ -338,7 +337,6 @@ pub type Destinations = BTreeMap<String, BTreeSet<String>>;
 
 pub struct MetricCatalog {
     pub http: ExportConfig,
-    #[cfg(feature = "metrics-push")]
     pub(crate) gateway: Option<Arc<push::Gateway>>,
     scopes: BTreeMap<String, Arc<MetricRegistry>>,
     pub(crate) models: BTreeMap<String, Arc<entities::ModelMetrics>>,
@@ -351,65 +349,62 @@ pub struct MetricCatalog {
 }
 
 impl MetricCatalog {
-    pub(crate) fn new(http: ExportConfig, declarations: Option<toml::Value>) -> Result<Self> {
-        ensure!(
-            http.path.starts_with('/')
-                && !http.path.contains(['?', '#'])
-                && http.path.bytes().all(|b| b.is_ascii_graphic()),
-            "system.metrics.path must be an absolute HTTP path without query or fragment"
-        );
-        ensure!(
-            http.collect_timeout_ms > 0,
-            "system.metrics.collect_timeout_ms must be positive"
-        );
-        #[cfg(feature = "metrics-push")]
+    pub fn new(http: ExportConfig, declarations: Option<toml::Value>) -> Result<Self> {
+        if !(http.path.starts_with('/')
+            && !http.path.contains(['?', '#'])
+            && http.path.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            return Err(crate::Error::MetricsPath);
+        };
+        if http.collect_timeout_ms == 0 {
+            return Err(crate::Error::CollectTimeout);
+        }
         let gateway = http
             .push
             .as_ref()
             .map(push::Gateway::open)
             .transpose()?
             .map(Arc::new);
-        #[cfg(not(feature = "metrics-push"))]
-        ensure!(
-            http.push.is_none(),
-            "system.metrics.push requires the metrics-push feature"
-        );
         let system = MetricRegistry::new(http.prefix.clone(), http.const_labels.clone(), true)
-            .context("system.metrics")?;
+            .map_err(|source| crate::Error::SystemMetrics(Box::new(source)))?;
         if http.enabled || http.process {
             system.registries();
         }
         if http.process {
-            #[cfg(all(feature = "process", target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             system.register(Box::new(
                 prometheus::process_collector::ProcessCollector::for_self(),
             ))?;
-            #[cfg(not(all(feature = "process", target_os = "linux")))]
-            anyhow::bail!("system.metrics.process requires Linux and the process feature");
+            #[cfg(not(target_os = "linux"))]
+            return Err(crate::Error::ProcessDisabled);
         }
         let mut scopes = BTreeMap::from([("system".into(), Arc::new(system))]);
         if let Some(value) = declarations {
-            let entries = value.as_array().context(
-                "use [system.metrics] for the exporter or [[metrics]] for a named registry",
-            )?;
+            let entries = value.as_array().ok_or(crate::Error::MetricsTable)?;
             for entry in entries {
-                let named: NamedRegistry = entry.clone().try_into().context("[[metrics]]")?;
+                let named: NamedRegistry = entry
+                    .clone()
+                    .try_into()
+                    .map_err(|source| crate::Error::NamedRegistry(Box::new(source)))?;
                 let id = named.id;
-                ensure!(
-                    !id.trim().is_empty() && id != "system",
-                    "invalid or reserved metrics registry id '{id}'"
-                );
-                ensure!(
-                    !scopes.contains_key(&id),
-                    "duplicate metrics registry '{id}'"
-                );
+                if !(!id.trim().is_empty() && id != "system") {
+                    return Err(crate::Error::RegistryId(format!(
+                        "invalid or reserved metrics registry id '{id}'"
+                    )));
+                }
+                if scopes.contains_key(&id) {
+                    return Err(crate::Error::DuplicateRegistry(format!(
+                        "duplicate metrics registry '{id}'"
+                    )));
+                }
                 let scope = MetricRegistry::new(named.prefix, named.const_labels, named.export)
-                    .with_context(|| format!("metrics registry '{id}'"))?;
+                    .map_err(|source| {
+                        crate::Error::Registry(format!("metrics registry '{id}'"), Box::new(source))
+                    })?;
                 scopes.insert(id, Arc::new(scope));
             }
         }
         Ok(Self {
-            #[cfg(feature = "metrics-push")]
             gateway,
             http,
             scopes,
@@ -427,7 +422,6 @@ impl MetricCatalog {
         self.scopes.get(id).map(Arc::as_ref)
     }
 
-    #[cfg(feature = "metrics-push")]
     pub(crate) fn id_of(&self, registry: &Arc<MetricRegistry>) -> Option<&str> {
         self.scopes
             .iter()
@@ -450,12 +444,15 @@ impl MetricCatalog {
         self.entities.get(&kind)?.get(id)
     }
 
-    pub(crate) fn bind(
-        &mut self,
-        kind: Entity,
-        id: &str,
-        mut bindings: Vec<Binding>,
-    ) -> Result<()> {
+    pub fn volume_metrics(&self, id: &str) -> volume::metrics::Metrics {
+        self.volumes.get(id).cloned().unwrap_or_default()
+    }
+
+    pub fn database_metrics(&self, id: &str) -> Option<&agent::databases::OpenMetrics> {
+        self.databases.get(id)?.open.as_ref()
+    }
+
+    pub fn bind(&mut self, kind: Entity, id: &str, mut bindings: Vec<Binding>) -> Result<()> {
         if bindings.is_empty() {
             if !self.http.enabled {
                 return Ok(());
@@ -467,25 +464,32 @@ impl MetricCatalog {
         for binding in bindings {
             let registry = binding.registry.unwrap_or_else(|| "system".into());
             self.get(&registry)
-                .with_context(|| format!("{kind:?} '{id}'.metrics: unknown registry '{registry}'"))?
+                .ok_or_else(|| {
+                    crate::Error::UnknownRegistry(format!(
+                        "{kind:?} '{id}'.metrics: unknown registry '{registry}'"
+                    ))
+                })?
                 .registries();
-            ensure!(
-                !destinations.contains_key(&registry),
-                "{kind:?} '{id}'.metrics: duplicate registry '{registry}'"
-            );
+            if destinations.contains_key(&registry) {
+                return Err(crate::Error::DuplicateBinding(format!(
+                    "{kind:?} '{id}'.metrics: duplicate registry '{registry}'"
+                )));
+            }
             let requested = binding
                 .collect
                 .unwrap_or_else(|| defaults.iter().map(|s| (*s).into()).collect());
             let mut selected = BTreeSet::new();
             for group in requested {
-                ensure!(
-                    defaults.contains(&group.as_str()) || extra.contains(&group.as_str()),
-                    "{kind:?} '{id}'.metrics: unknown collect group '{group}'"
-                );
-                ensure!(
-                    !selected.contains(&group),
-                    "{kind:?} '{id}'.metrics: duplicate collect group '{group}'"
-                );
+                if !(defaults.contains(&group.as_str()) || extra.contains(&group.as_str())) {
+                    return Err(crate::Error::RegistryGroup(format!(
+                        "{kind:?} '{id}'.metrics: unknown collect group '{group}'"
+                    )));
+                }
+                if selected.contains(&group) {
+                    return Err(crate::Error::DuplicateGroup(format!(
+                        "{kind:?} '{id}'.metrics: duplicate collect group '{group}'"
+                    )));
+                }
                 selected.insert(group);
             }
             destinations.insert(registry, selected);

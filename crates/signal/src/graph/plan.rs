@@ -1,6 +1,6 @@
 use super::{Config, Endpoint, GraphConfig, PcmFormat, Slots};
 use super::{device::Backend, resource::Resource};
-use anyhow::{Context, Result, bail, ensure};
+use crate::Result;
 use signal_processor_abi::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -132,7 +132,10 @@ impl Flow {
                 return Ok(mode);
             }
         }
-        bail!("no compatible concrete sample mode: {}", self.modes())
+        Err(crate::Error::NoMode(format!(
+            "no compatible concrete sample mode: {}",
+            self.modes()
+        )))
     }
 }
 
@@ -160,13 +163,24 @@ fn port(
                 .get(&p.port)
                 .map(|p| (true, p))
                 .or_else(|| d.inputs.get(&p.port).map(|p| (false, p)))
-                .with_context(|| format!("unknown port '{}' bound to '{}'", p.name(), p.channel))?;
+                .ok_or_else(|| {
+                    crate::Error::PortMissing(format!(
+                        "unknown port '{}' bound to '{}'",
+                        p.name(),
+                        p.channel
+                    ))
+                })?;
             Ok((output, spec.modes.clone()))
         }
         "signal-device" => {
             if let Some(Resource::Device(device)) = resources.get(&p.resource()) {
                 if let Backend::Sigmf(recording) = &device.backend {
-                    ensure!(p.port == "iq_out", "{}: SigMF is read-only", p.name());
+                    if !(p.port == "iq_out") {
+                        return Err(crate::Error::SigmfReadOnly(format!(
+                            "{}: SigMF is read-only",
+                            p.name()
+                        )));
+                    }
                     return Ok((true, vec![recording.mode]));
                 }
                 return Ok((
@@ -195,11 +209,12 @@ fn port(
             } else {
                 &config.audio_outputs[&p.id]
             };
-            ensure!(
-                !input || cfg.channels.unwrap_or(1) == 1,
-                "{}: only mono capture is supported",
-                p.name()
-            );
+            if !(!input || cfg.channels.unwrap_or(1) == 1) {
+                return Err(crate::Error::Mono(format!(
+                    "{}: only mono capture is supported",
+                    p.name()
+                )));
+            }
             let formats = match cfg.format {
                 Some(PcmFormat::F32) => &[SPORE_FMT_F32][..],
                 Some(PcmFormat::S16) => &[SPORE_FMT_S16],
@@ -321,17 +336,17 @@ impl Plan {
         for p in &graph.ports {
             let (output, modes) = port(config, resources, p)?;
             if p.kind == "signal-device" && p.port == "iq_in" {
-                ensure!(
-                    transmitter.is_none(),
-                    "PTT requires one transmitter per graph"
-                );
-                ensure!(
-                    !graph.ports.iter().any(|other| other.kind == p.kind
-                        && other.id == p.id
-                        && other.port == "iq_out"),
-                    "{} cannot receive and transmit in the same graph",
-                    p.resource()
-                );
+                if transmitter.is_some() {
+                    return Err(crate::Error::Transmitter);
+                }
+                if !(!graph.ports.iter().any(|other| {
+                    other.kind == p.kind && other.id == p.id && other.port == "iq_out"
+                })) {
+                    return Err(crate::Error::Duplex(format!(
+                        "{} cannot receive and transmit in the same graph",
+                        p.resource()
+                    )));
+                };
                 transmitter = Some(p.resource());
             }
             if resources.contains_key(&p.resource()) {
@@ -343,12 +358,13 @@ impl Plan {
             if output {
                 sources.push((p, modes));
             } else {
-                ensure!(
-                    !routes.contains_key(&p.channel),
-                    "input '{}' bound to pipe source '{}': reader reserved for pipe",
-                    p.name(),
-                    p.channel
-                );
+                if routes.contains_key(&p.channel) {
+                    return Err(crate::Error::PipeSource(format!(
+                        "input '{}' bound to pipe source '{}': reader reserved for pipe",
+                        p.name(),
+                        p.channel
+                    )));
+                }
                 sinks.push((p, modes));
             }
         }
@@ -379,10 +395,10 @@ impl Plan {
             let mut channels = Vec::new();
             while let Some(ch) = queue.pop() {
                 if let Some(other) = ownership.insert(ch.clone(), src.name()) {
-                    bail!(
+                    return Err(crate::Error::Producers(format!(
                         "channel '{ch}' has multiple sample paths from '{other}' and '{}'",
                         src.name()
-                    );
+                    )));
                 }
                 if let Some(dst) = routes.get(&ch) {
                     queue.extend(dst.iter().cloned());
@@ -413,17 +429,17 @@ impl Plan {
             flows.push(flow);
         }
         for (p, _) in sinks {
-            ensure!(
-                ownership.contains_key(&p.channel),
-                "input '{}' on '{}' has no stream producer",
-                p.name(),
-                p.channel
-            );
+            if !ownership.contains_key(&p.channel) {
+                return Err(crate::Error::MissingProducer(format!(
+                    "input '{}' on '{}' has no stream producer",
+                    p.name(),
+                    p.channel
+                )));
+            }
         }
-        ensure!(
-            ownership.len() == graph.channels.len(),
-            "stream pipe has a branch without a producer"
-        );
+        if ownership.len() != graph.channels.len() {
+            return Err(crate::Error::StreamBranch);
+        }
         let mut order = Vec::new();
         while !dependencies.is_empty() {
             let next = dependencies
@@ -431,10 +447,10 @@ impl Plan {
                 .find(|(_, d)| d.is_empty())
                 .map(|(id, _)| id.clone());
             let Some(id) = next else {
-                bail!(
+                return Err(crate::Error::Cycle(format!(
                     "cyclic signal-processor dependencies: {:?}",
                     dependencies.keys()
-                )
+                )));
             };
             dependencies.remove(&id);
             for downstream in dependencies.values_mut() {
@@ -483,7 +499,7 @@ impl Plan {
                 count = count
                     .checked_add(cap)
                     .and_then(|n| n.checked_add(2))
-                    .context("sample pool capacity overflow")?;
+                    .ok_or(crate::Error::PoolOverflow)?;
             }
             flow.pool_count = count;
             flow.channels.retain(|ch| channels.contains(ch));

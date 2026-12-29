@@ -10,14 +10,14 @@ read_only = false
 id = "radio"
 backend = "soapy"
 [signal-device.options]
-driver = "@DRIVER@"
-serial = "@SERIAL@"
+driver = "${SPORE_DRIVER}"
+serial = "${SPORE_SERIAL}"
 
 [[signal-processor]]
 id = "nfm"
 path = "libnfm.so"
 [signal-processor.params]
-freq_hz = 445_949_200
+freq = "445949200Hz"
 
 [[signal-processor]]
 id = "reply"
@@ -90,4 +90,4 @@ rx_center_hz = 445_875_000
 tx_hz = 445_949_200
 squelch_db = -54
 max_seconds = 10
-speech = "@SPEECH@"
+speech = "${SPORE_SPEECH}"

@@ -1,5 +1,5 @@
+use crate::Result;
 use crate::processor::Stream;
-use anyhow::{Context, Result};
 use signal_processor_abi::*;
 use std::sync::Arc;
 use tokio::{
@@ -31,7 +31,7 @@ impl Backend {
             Self::Sigmf(settings) => settings.open(modes).map(Capture::Sigmf),
             Self::Radio(settings) => settings.open(modes).map(Capture::Radio),
             Self::AudioInput(device) => alsa::Input::open(device, modes).map(Capture::Audio),
-            Self::AudioOutput(_) => anyhow::bail!("audio output cannot capture"),
+            Self::AudioOutput(_) => Err(crate::Error::OutputCapture),
         }
     }
 }
@@ -60,7 +60,7 @@ pub(super) struct Device {
     pub backend: Backend,
     worker: Option<Worker>,
 }
-type Completion = watch::Receiver<Option<Result<(), String>>>;
+type Completion = watch::Receiver<Option<Result<(), std::sync::Arc<crate::Error>>>>;
 
 struct Worker {
     stop: watch::Sender<bool>,
@@ -97,20 +97,18 @@ impl Device {
                 (None, Backend::Radio(settings), Some(tx)) => settings
                     .open_tx(tx.hz, stream.pool.mode())
                     .and_then(|radio| radio.transmit(&stream, signal, ready, tx.permit, tx.owner)),
-                _ => Err(anyhow::anyhow!("invalid device binding")),
+                _ => Err(crate::Error::DeviceBinding),
             };
-            done.send_replace(Some(result.map_err(|e| format!("{e:#}"))));
+            done.send_replace(Some(result.map_err(Arc::new)));
         });
         if opened.await.is_err() {
             task.await?;
-            anyhow::bail!(
-                "{}",
-                completion
-                    .borrow()
-                    .as_ref()
-                    .and_then(|r| r.as_ref().err())
-                    .context("device stopped before startup")?
-            );
+            return Err(completion
+                .borrow()
+                .as_ref()
+                .and_then(|r| r.as_ref().err())
+                .cloned()
+                .map_or(crate::Error::DeviceStopped, crate::Error::Worker));
         }
         self.worker = Some(Worker {
             stop,
@@ -133,7 +131,7 @@ impl Device {
             worker.stop.send_replace(true);
             worker.task.await?;
             if let Some(Err(error)) = &*worker.done.borrow() {
-                anyhow::bail!("{error}");
+                return Err(crate::Error::Worker(error.clone()));
             }
         }
         Ok(())
@@ -181,11 +179,10 @@ fn capture(
         if info.frames == 0 {
             continue;
         }
-        let block = Arc::new(
-            stream
-                .finish(write, info)
-                .map_err(|(_, s)| anyhow::anyhow!("invalid capture block: {s}"))?,
-        );
+        let block =
+            Arc::new(stream.finish(write, info).map_err(|(_, s)| {
+                crate::Error::CaptureBlock(format!("invalid capture block: {s}"))
+            })?);
         loop {
             match stream.try_publish(&block) {
                 SPORE_OK => break,
@@ -195,7 +192,11 @@ fn capture(
                     }
                 }
                 SPORE_CANCELLED => break 'capture,
-                status => anyhow::bail!("capture publish failed: {status}"),
+                status => {
+                    return Err(crate::Error::Publish(format!(
+                        "capture publish failed: {status}"
+                    )));
+                }
             }
         }
         position += info.frames;

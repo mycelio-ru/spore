@@ -143,35 +143,23 @@ pub(super) fn register(ctx: &mut Context) -> JsResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{agents::Registry, bindings, config::ConfigFile};
+    use crate::bindings;
     use boa_engine::{Source, builtins::promise::PromiseState, object::builtins::JsPromise};
 
     #[test]
     fn switching_initiators_isolates_tasks_history_and_subscriptions() -> anyhow::Result<()> {
-        let config = toml::from_str::<ConfigFile>(
-            r#"
-            [[model]]
-            id = "chat"
-            engine = "openai-chat"
-            model = "Qwen"
-            base_url = "https://example.invalid/v1/"
-            [[agent]]
-            id = "assistant"
-            model = "chat"
-            instruction = "Help"
-        "#,
-        )?
-        .resolve(".".as_ref())?;
+        let access = crate::AccessManager::resolve(
+            Default::default(),
+            vec![],
+            vec![],
+            vec![],
+            vec![("assistant".into(), vec![], Default::default())],
+            |_, _| true,
+        )?;
+        let resources = crate::fixtures::agent("assistant", &access)?;
         let ctx = &mut Context::default();
-        ctx.insert_data(Registry::new(
-            &config,
-            &Default::default(),
-            &Default::default(),
-        )?);
-        ctx.insert_data(crate::models::load_models(
-            &config.models,
-            &Default::default(),
-        )?);
+        ctx.insert_data(resources.agents);
+        ctx.insert_data(resources.shared.models);
         let switch = |ctx: &mut Context, id: &str| {
             let mut caller = Access::default();
             caller.subject = id.into();

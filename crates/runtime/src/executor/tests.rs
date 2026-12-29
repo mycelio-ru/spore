@@ -4,6 +4,7 @@ mod isolation;
 mod limits;
 mod pool;
 use super::*;
+use anyhow::Result;
 use boa_engine::{Context, JsValue, NativeFunction, Source, js_string};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 use tokio::sync::oneshot;
@@ -247,17 +248,24 @@ async fn named_fields_survive_three_instances_without_copying() -> anyhow::Resul
 
 #[tokio::test]
 async fn executors_share_sessions_by_model_id() -> Result<()> {
-    use crate::{config::ConfigFile, models::load_models};
+    use crate::models::{ModelConfig, load_models};
 
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/project/inference");
-    let mut config = toml::from_str::<ConfigFile>(include_str!(
-        "../../../../examples/project/inference/config.toml"
-    ))?
-    .resolve(&dir)?;
-    config
-        .models
-        .insert("independent".into(), config.models["double_cpu"].clone());
-    let registry = load_models(&config.models, &Default::default())?;
+    let model = ModelConfig::OnnxRuntime {
+        provider: inference::ModelProvider::Cpu,
+        path: dir.join("model/double.onnx"),
+    };
+    let registry = load_models(
+        &[
+            ("double_cpu".into(), model.clone()),
+            ("independent".into(), model),
+        ]
+        .into(),
+        &Default::default(),
+    )?;
+    let mut config = crate::Settings::fixture(&dir.join("src"), 0)?;
+    config.module("check", "check.js", Default::default());
+    config.group("cpu", "check", Default::default())?;
     let group = &config.groups["cpu"];
     let (_stop, signal) = watch::channel(false);
     let new_instance = || {
@@ -308,25 +316,8 @@ mod model;
 
 #[tokio::test]
 async fn database_permissions_are_checked_before_io() -> Result<()> {
-    let config = toml::from_str::<crate::config::ConfigFile>(
-        r#"
-        [access]
-        mode = "strict"
-        [[database]]
-        id = "db"
-        mode = "embedded"
-        [[module]]
-        name = "worker"
-        entrypoint = "worker.js"
-        [[instance]]
-        id = "reader"
-        module = "worker"
-        [[instance.access.database]]
-        id = "db"
-        actions = ["read"]
-    "#,
-    )?
-    .resolve(Path::new("."))?;
+    let access =
+        crate::fixtures::strict(&[("reader", "database=[{id='db',actions=['read']}]")], &[])?;
     let mut executor = script(
         r#"
         const db = Database.get("db");
@@ -354,13 +345,13 @@ async fn database_permissions_are_checked_before_io() -> Result<()> {
         catch(e) { if (!(e instanceof TypeError)) throw e; }
     "#,
     );
-    let id = config.groups["reader"].new_instance().id;
+    let id = crate::instance::InstanceId::next();
     let (_stop, rx) = watch::channel(false);
     // An unconnected client makes every accidental DB call fail independently of a server.
     let db = std::sync::Arc::new(database::Database::init(Default::default()));
     executor.env.ctx.insert_data(rx);
     executor.env.ctx.insert_data(bindings::Execution(
-        crate::execution::ExecutionContext::root(config.access.instance("reader", id)),
+        crate::execution::ExecutionContext::root(access.instance("reader", id)),
     ));
     bindings::register(
         &mut executor.env.ctx,
@@ -385,7 +376,7 @@ async fn database_permissions_are_checked_before_io() -> Result<()> {
 
 #[tokio::test]
 async fn native_error_roundtrip_ignores_modified_or_forged_js_fields() {
-    use crate::error::SporeError;
+    use crate::errors::SporeError;
     let mut ex = script(
         r#"
         try { await Promise.reject(failure); }
@@ -422,7 +413,7 @@ async fn native_error_roundtrip_ignores_modified_or_forged_js_fields() {
         )
         .unwrap();
     let error = ex.run().await.unwrap_err();
-    let native = error.downcast_ref::<SporeError>().unwrap();
+    let native = error.spore().unwrap();
     assert_eq!(native.code, "MODEL_TIMEOUT");
     assert!(native.retryable);
     assert_eq!(native.cause.as_ref().unwrap().code, "HTTP_TIMEOUT");
@@ -436,18 +427,18 @@ async fn native_error_roundtrip_ignores_modified_or_forged_js_fields() {
     "#,
     );
     bindings::errors::register(&mut fake.env.ctx, false).unwrap();
-    assert!(!fake.run().await.unwrap_err().is::<SporeError>());
+    assert!(!fake.run().await.unwrap_err().spore().is_some());
 }
 
 #[tokio::test]
 async fn http_module_timeout_retains_native_error_code() {
     let mut ex = script("await new Promise(() => {});");
     bindings::errors::register(&mut ex.env.ctx, false).unwrap();
-    let server = crate::config::http::HttpServer {
+    let server = crate::http::HttpServer {
         id: "test".into(),
         listen: "127.0.0.1:0".parse().unwrap(),
         module: None,
-        limits: spore_http::Limits {
+        limits: ::http::Limits {
             timeout: Duration::from_millis(10),
             ..Default::default()
         },
@@ -458,7 +449,7 @@ async fn http_module_timeout_retains_native_error_code() {
         .await
         .unwrap()
         .unwrap_err();
-    let error = err.downcast_ref::<crate::error::SporeError>().unwrap();
+    let error = err.spore().unwrap();
     assert_eq!(error.code, "HTTP_MODULE_TIMEOUT");
     assert!(!error.retryable);
 }
@@ -522,7 +513,6 @@ async fn exports_keep_state_after_errors_and_await_work_across_calls() -> Result
 
 #[tokio::test]
 async fn module_depth_limit_is_inherited_and_can_only_be_reduced() -> Result<()> {
-    use crate::config::ConfigFile;
     let dir = tempfile::tempdir()?;
     std::fs::write(
         dir.path().join("worker.js"),
@@ -531,21 +521,19 @@ async fn module_depth_limit_is_inherited_and_can_only_be_reduced() -> Result<()>
         descend(32);
     "#,
     )?;
-    let source = r#"
-        [[module]]
-        name = "worker"
-        entrypoint = "worker.js"
-        [module.js]
-        capabilities = []
-        [module.js.limits]
-        max_call_depth = 64
-        [[instance]]
-        id = "run"
-        module = "worker"
-    "#;
     let config = |extra: &str| -> Result<_> {
-        toml::from_str::<ConfigFile>(&format!("{source}\n[instance.js.limits]\n{extra}"))?
-            .resolve(dir.path())
+        let mut config = crate::Settings::fixture(dir.path(), 0)?;
+        config.module(
+            "worker",
+            "worker.js",
+            toml::from_str("capabilities=[]\n[limits]\nmax_call_depth=64")?,
+        );
+        config.group(
+            "run",
+            "worker",
+            toml::from_str(&format!("[limits]\n{extra}"))?,
+        )?;
+        Ok(config)
     };
     for extra in ["max_call_depth=0", "max_call_depth=65", "memory='1MB'"] {
         assert!(config(extra).is_err(), "{extra}");

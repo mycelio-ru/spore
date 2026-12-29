@@ -5,8 +5,8 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-image = { path = "../image" }
+image.workspace = true
 
 [dev-dependencies]
-channel = { path = "../channel" }
+channel.workspace = true
 tokio.workspace = true

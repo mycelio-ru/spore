@@ -1,6 +1,6 @@
 use crate::{
     agents::{events::RegisteredTask, store::Store},
-    error::SporeError,
+    errors::SporeError,
     execution::ExecutionContext,
     tools::{ContextField, worker::Client},
 };
@@ -253,11 +253,11 @@ fn read_artifact(
     }
     let file = handle.task("view", ctx, move |call, task| {
         if task.outcome().is_some() {
-            return Err(crate::agents::artifacts::error("TASK_CLOSED"));
+            return Err(crate::agents::artifacts::error("TASK_CLOSED").into());
         }
         let version = call.store.borrow().tool_artifact(task, selector)?;
         if version.file.size > task.limits().max_artifact_bytes as usize {
-            return Err(crate::agents::artifacts::error("ARTIFACT_TOO_LARGE"));
+            return Err(crate::agents::artifacts::error("ARTIFACT_TOO_LARGE").into());
         }
         Ok(version.file.clone())
     })?;
@@ -266,7 +266,7 @@ fn read_artifact(
             let data = file
                 .read_async()
                 .await
-                .map_err(|e| e.into_js(&mut ctx.borrow_mut()))?;
+                .map_err(|e| crate::errors::SporeError::from(e).into_js(&mut ctx.borrow_mut()))?;
             Ok(JsUint8Array::from_iter(data, &mut ctx.borrow_mut())?.into())
         },
         ctx,

@@ -29,11 +29,7 @@ id = "check_stock"
 module = "inventory"
 handler = "checkStock"
 description = "Return the current quantity in stock for the given SKU."
-[tool.input_schema]
-type = "object"
-properties = { sku = { type = "string", enum = ["A-17"] } }
-required = ["sku"]
-additionalProperties = false
+input_schema = "schemas/check_stock.json"
 
 [[role]]
 id = "inventory_reader"
@@ -52,7 +48,7 @@ reserve_tokens = 256
 [agent.limits]
 max_steps = 2
 max_tool_calls = 1
-timeout_ms = 60000
+timeout = "60s"
 [[agent.access.model]]
 id = "assistant"
 actions = ["run"]

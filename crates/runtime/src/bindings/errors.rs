@@ -1,12 +1,23 @@
-use crate::error::SporeError;
+use crate::errors::SporeError;
+use agent::registry::errors::{CLASSES, class_for};
 use boa_engine::{Context, JsData, JsError, JsObject, JsResult, JsValue, Source, js_string};
 use boa_gc::{Finalize, Trace};
 
 pub(crate) fn register(ctx: &mut Context, channel: bool) -> JsResult<()> {
+    static NAMES: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        CLASSES
+            .iter()
+            .filter(|(_, name, _)| !matches!(*name, "ChannelClosedError" | "AccessDeniedError"))
+            .map(|&(_, name, parent)| (name.to_owned(), parent.journal_name().into()))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    });
+    let classes = JsValue::from_json(names, ctx)?;
     ctx.eval(Source::from_bytes(include_str!("errors.js")))?
         .as_callable()
         .expect("error registration function")
-        .call(&JsValue::undefined(), &[channel.into()], ctx)?;
+        .call(&JsValue::undefined(), &[channel.into(), classes], ctx)?;
     Ok(())
 }
 
@@ -25,7 +36,8 @@ impl SporeError {
         ctx: &mut Context,
         extra: impl IntoIterator<Item = (&'static str, JsValue)>,
     ) -> JsResult<JsObject> {
-        let class = ctx.global_object().get(js_string!(self.class), ctx)?;
+        let name = class_for(&self.code).map_or(self.class, |(name, _)| name);
+        let class = ctx.global_object().get(js_string!(name), ctx)?;
         let prototype = class
             .as_object()
             .ok_or_else(|| boa_engine::JsNativeError::error().with_message(self.message.clone()))?
@@ -38,7 +50,7 @@ impl SporeError {
             .map(|e| e.object(ctx, []))
             .transpose()?;
         let fields = [
-            ("name", js_string!(self.class).into()),
+            ("name", js_string!(name).into()),
             ("code", js_string!(self.code.as_ref()).into()),
             ("message", js_string!(self.message.as_str()).into()),
             ("source", js_string!(self.source.as_ref()).into()),

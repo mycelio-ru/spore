@@ -1,5 +1,6 @@
 mod builder;
 mod entries;
+mod errors;
 mod links;
 mod scopes;
 use super::{access, agent::filtered};
@@ -33,11 +34,11 @@ fn registry(ctx: &Context) -> Arc<Registry> {
 
 fn wait<T>(
     ctx: &mut Context,
-    op: impl Future<Output = Result<T, crate::error::SporeError>>,
+    op: impl Future<Output = Result<T, crate::memory::MemoryError>>,
 ) -> JsResult<T> {
     fiber::wait(ctx, op)
         .map_err(|_| JsNativeError::error().with_message("memory request interrupted"))?
-        .map_err(|error| error.into_js(ctx))
+        .map_err(|error| errors::into_js(error, ctx))
 }
 
 fn resource_id(args: &[JsValue]) -> JsResult<String> {
@@ -198,7 +199,7 @@ fn snapshot(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
             let db = registry(&ctx.borrow());
             let result = db.snapshot(&entries.0, &policy, revision).await;
             let mut ctx = ctx.borrow_mut();
-            let id = result.map_err(|e| e.into_js(&mut ctx))?;
+            let id = result.map_err(|e| errors::into_js(e, &mut ctx))?;
             entries.authorize(&mut ctx, "read")?;
             entries.authorize(&mut ctx, "clone")?;
             // Install the private grant only in this context, never in the group's shared grants.
@@ -233,7 +234,7 @@ fn forget_user(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
             let policy = access::policy(&ctx.borrow()).clone();
             db.forget_user(&id, &subject, &policy)
                 .await
-                .map_err(|error| error.into_js(&mut ctx.borrow_mut()))?;
+                .map_err(|error| errors::into_js(error, &mut ctx.borrow_mut()))?;
             Ok(JsValue::undefined())
         },
         ctx,

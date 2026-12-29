@@ -1,4 +1,4 @@
-use anyhow::Result;
+use crate::Error;
 use clap::{Parser, Subcommand};
 use clap_complete::Shell;
 use std::path::PathBuf;
@@ -30,11 +30,14 @@ pub enum Commands {
 }
 
 impl Cli {
-    pub async fn run() -> Result<()> {
+    pub async fn run() -> Result<(), Error> {
         let cli = <Self as Parser>::parse();
 
         match cli.command {
-            Commands::Completions { shell } => completions::run(shell),
+            Commands::Completions { shell } => {
+                completions::run(shell);
+                Ok(())
+            }
             Commands::Serve {} => serve::run(cli.config).await,
         }
     }

@@ -45,7 +45,7 @@ double_cpu/dense: 2, 4, 6
 double_cpu/column: 6, -4, 1
 ```
 
-Обе стороны проверки запускаются из тестов CLI. Первый тест выполняет приведённую выше конфигурацию. Второй запускает отдельный процесс с отсутствующей моделью, проверяет ненулевой код выхода и диагностику до старта инстансов, в том числе при `min = 0`.
+После вывода результатов остановите сервер по Ctrl+C. Тесты CLI дожидаются результата и отправляют SIGINT. Первый тест выполняет приведённую выше конфигурацию. Второй запускает отдельный процесс с отсутствующей моделью, проверяет ненулевой код выхода и диагностику до старта инстансов, в том числе при `min = 0`.
 
 ```sh
 cargo test --locked -p spore --test serve cpu_inference_example_checks_both_inputs_in_two_instances -- --exact
@@ -73,27 +73,29 @@ cargo run --locked -p spore -- serve --config examples/project/inference/yolo.to
 
 ### Запуск на NVIDIA
 
+Для CPU и CUDA используется один бинарник Spore. Провайдер задаётся для каждой модели в TOML.
+
 В готовом архиве `spore-cuda-linux-x86_64.tar.gz` уже есть ONNX Runtime и тестовая модель. После распаковки перейдите в каталог `spore-cuda-linux-x86_64/example` и выполните `../spore serve --config cuda.toml`. Команда `../spore serve` из того же каталога запускает CPU-пример из `config.toml`. Переменная `ORT_DYLIB_PATH` имеет приоритет над библиотекой в архиве.
 
 Для Linux x86_64 подготовьте модель по инструкции выше. Сборка Spore использует `ort` 2.0.0-rc.15 с динамической загрузкой C API 23. Для запуска нужен GPU-архив ONNX Runtime 1.23.2, библиотеки CUDA 12.x и cuDNN 9.x, доступные системному загрузчику. Для режима совместимости CUDA 12.x на Linux NVIDIA указывает минимальную версию драйвера 525.60.13. Выберите драйвер с поддержкой конкретной видеокарты и установленной версии CUDA. [Архивы ONNX Runtime](https://github.com/microsoft/onnxruntime/releases/expanded_assets/v1.23.2) · [Зависимости CUDA-провайдера](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html#requirements) · [Таблица драйверов NVIDIA](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-toolkit-release-notes/index.html#cuda-driver)
 
 ```sh
-cargo build --locked --release -p spore --features cuda
+cargo build --locked --release -p spore
 curl -fL https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-gpu-1.23.2.tgz -o /tmp/onnxruntime-linux-x64-gpu-1.23.2.tgz
 tar -xzf /tmp/onnxruntime-linux-x64-gpu-1.23.2.tgz -C /tmp
 export ORT_DYLIB_PATH=/tmp/onnxruntime-linux-x64-gpu-1.23.2/lib/libonnxruntime.so.1.23.2
 target/release/spore serve --config examples/project/inference/cuda.toml
 ```
 
-Конфигурация открывает две сессии для одного файла. У `double_gpu` указан `device_id = 0`, первый GPU среди видимых процессу. Оба инстанса должны вывести `dense: 2, 4, 6` и `column: 6, -4, 1` со своим ID и завершиться с кодом процесса 0. Назначение оператора `double_values` провайдеру `CUDAExecutionProvider` проверяется по профилю на этапе 2.4.8. [Конфигурация CPU и CUDA](cuda.toml)
+Конфигурация открывает две сессии для одного файла. У `double_gpu` указан `device_id = 0`, первый GPU среди видимых процессу. Оба инстанса должны вывести `dense: 2, 4, 6` и `column: 6, -4, 1` со своим ID. Дождитесь завершения обоих инстансов и нажмите Ctrl+C. Сервер должен завершиться с кодом 0. Назначение оператора `double_values` провайдеру `CUDAExecutionProvider` проверяется по профилю на этапе 2.4.8. [Конфигурация CPU и CUDA](cuda.toml)
 
 Чтобы проверить отказ на отсутствующем устройстве, выполните тест с тем же `ORT_DYLIB_PATH`. Он запрашивает индекс 32767 при `min = 0` и проверяет код выхода и диагностику до запуска JS.
 
 ```sh
-cargo test --locked -p spore --features cuda --test serve unavailable_cuda_device_fails_before_an_idle_group_starts -- --exact
+cargo test --locked -p spore --test serve unavailable_cuda_device_fails_before_an_idle_group_starts -- --exact
 ```
 
-На Ubuntu 26.04.1 LTS x86_64 с графикой Intel проверены сборка с флагом `cuda`, CPU-инференс с обеими поставками ONNX Runtime 1.23.2 и ошибки загрузки CUDA-провайдера.
+На Ubuntu 26.04.1 LTS x86_64 с графикой Intel проверены CPU-инференс с обеими поставками ONNX Runtime 1.23.2 и ошибки загрузки CUDA-провайдера.
 
 13 декабря 2026 года на `derelict` проверена NVIDIA GeForce RTX 4080 SUPER, устройство 0. Система — Ubuntu 24.04.3 LTS x86_64, драйвер 580.196.07, CUDA Runtime 12.0 (`libcudart.so.12.0.146`), cuDNN 9.24.0, ONNX Runtime 1.23.2. Команда `../spore serve --config cuda.toml` открыла обе сессии. Оба инстанса сверили имя выхода `doubled`, тип `float32`, форму `[1, 3]` и значения.
 
@@ -116,7 +118,7 @@ CUDA Runtime обнаружил одно устройство. При `device_id
 После генерации моделей создайте на машине сборки небольшой архив и перенесите его на NVIDIA-хост.
 
 ```sh
-tar -czf target/release/spore-cuda-check.tar.gz -C examples/project/inference verify_cuda.py model/double-profile.onnx
+tar -czf target/release/spore-cuda-check.tar.gz -C examples/project serve_check.py -C inference verify_cuda.py model/double-profile.onnx
 scp target/release/spore-cuda-check.tar.gz kna@derelict:/tmp/
 ```
 

@@ -10,5 +10,5 @@ fn main() -> Result<()> {
 
 #[tokio::main]
 async fn run() -> Result<()> {
-    Cli::run().await
+    Cli::run().await.map_err(Into::into)
 }
