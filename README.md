@@ -1,5 +1,25 @@
 # Spore
 
+## Установка
+
+Для Linux с glibc 2.39 или новее и macOS доступны сборки x86_64 и ARM64. Чтобы установить Spore без клонирования репозитория, выполните
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mycelio-ru/spore/main/hack/install.sh | sh
+spore --version
+```
+
+Скрипт выбирает наибольшую стабильную версию `vX.Y.Z` со сборкой для вашей платформы. Если такой версии нет, он скачивает `latest` из ветки `main`. Для автоматического выбора нужен `jq`. Для всех вариантов нужны `curl`, `tar` и `sha256sum` или `shasum`.
+
+Скрипт проверяет SHA-256 архива и устанавливает бинарник в `/usr/local/bin/spore`, при необходимости через `sudo`. Из корня репозитория можно запустить скрипт напрямую и при желании указать версию или каталог.
+
+```sh
+./hack/install.sh
+./hack/install.sh v0.1.0                  # конкретная версия
+./hack/install.sh latest                  # сборка из main
+SPORE_INSTALL_DIR="$HOME/.local/bin" ./hack/install.sh
+```
+
 ## Сборка
 
 Для сборки нужны Rust, Make, [Zig 0.15.2](https://ziglang.org/download/#release-0.15.2) и [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild). На Ubuntu установите `build-essential`, на macOS — Xcode Command Line Tools.
