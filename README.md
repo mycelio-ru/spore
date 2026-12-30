@@ -6,18 +6,20 @@
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mycelio-ru/spore/main/hack/install.sh | sh
-spore --version
+"$HOME/.local/bin/spore" --version
 ```
 
 Скрипт выбирает наибольшую стабильную версию `vX.Y.Z` со сборкой для вашей платформы. Если такой версии нет, он скачивает `latest` из ветки `main`. Для автоматического выбора нужен `jq`. Для всех вариантов нужны `curl`, `tar` и `sha256sum` или `shasum`.
 
-Скрипт проверяет SHA-256 архива и устанавливает бинарник в `/usr/local/bin/spore`, при необходимости через `sudo`. Из корня репозитория можно запустить скрипт напрямую и при желании указать версию или каталог.
+Скрипт проверяет SHA-256 архива и устанавливает бинарник в `~/.local/bin/spore` без `sudo`. Если каталога нет в `PATH`, скрипт выводит команду для его добавления. Выполните её в текущем терминале и добавьте в `~/.bashrc` или `~/.zshrc` для новых сеансов.
+
+Из корня репозитория можно запустить скрипт напрямую. Для установки в другой каталог укажите `SPORE_INSTALL_DIR`. У вас должны быть права на запись в этот каталог.
 
 ```sh
 ./hack/install.sh
 ./hack/install.sh v0.1.0                  # конкретная версия
 ./hack/install.sh latest                  # сборка из main
-SPORE_INSTALL_DIR="$HOME/.local/bin" ./hack/install.sh
+SPORE_INSTALL_DIR=/usr/local/bin ./hack/install.sh
 ```
 
 ## Сборка

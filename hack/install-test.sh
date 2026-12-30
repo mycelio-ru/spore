@@ -4,7 +4,8 @@ cd "$(dirname "$0")"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/spore-test.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-export PATH="$tmp:$PATH" SPORE_INSTALL_DIR="$tmp/local bin" TMPDIR="$tmp/work"
+unset SPORE_INSTALL_DIR
+export PATH="$tmp:$PATH" HOME="$tmp/home" TMPDIR="$tmp/work"
 mkdir "$TMPDIR"
 printf 'test binary\n' > "$tmp/spore"
 tar -czf "$tmp/archive" -C "$tmp" spore
@@ -38,11 +39,16 @@ jq -n --arg name spore-aarch64-apple-darwin.tar.gz '
     | map(.assets = [{name:$name}, {name:($name + ".sha256")}])
     + [{tag_name:"v5.0.0", assets:[]}]
 ' > "$tmp/releases"
-want=v1.10.0 ./install.sh
-test -x "$SPORE_INSTALL_DIR/spore"
-cmp "$tmp/spore" "$SPORE_INSTALL_DIR/spore"
+want=v1.10.0 ./install.sh > "$tmp/log"
+test -x "$HOME/.local/bin/spore"
+cmp "$tmp/spore" "$HOME/.local/bin/spore"
+grep -Fxq "export PATH=\"$HOME/.local/bin:\$PATH\"" "$tmp/log"
+export SPORE_INSTALL_DIR="$tmp/local bin"
+export PATH="$SPORE_INSTALL_DIR:$PATH"
 echo '[]' > "$tmp/releases"
-want=latest ./install.sh
+want=latest ./install.sh > "$tmp/log"
+if grep -q 'export PATH=' "$tmp/log"; then exit 1; fi
+test -x "$SPORE_INSTALL_DIR/spore"
 want=v1.9.0 ./install.sh 1.9.0
 echo corrupt > "$tmp/archive"
 if want=latest ./install.sh latest 2>"$tmp/error"; then exit 1; fi

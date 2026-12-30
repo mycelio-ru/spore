@@ -35,7 +35,7 @@ esac
 
 repo=mycelio-ru/spore
 archive=spore-$arch-$target.tar.gz
-dir=${SPORE_INSTALL_DIR:-/usr/local/bin}
+dir=${SPORE_INSTALL_DIR:-${HOME:?HOME is not set}/.local/bin}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/spore.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -77,11 +77,13 @@ read -r expected _ < "$tmp/$archive.sha256"
 tar -xzf "$tmp/$archive" -C "$tmp" spore
 [ -f "$tmp/spore" ] && [ ! -L "$tmp/spore" ] && [ -s "$tmp/spore" ] || die 'Invalid spore binary'
 [ ! -d "$dir/spore" ] || die "$dir/spore is a directory"
-elevate=
-if [ "$dir" = /usr/local/bin ] && [ ! -w "$dir" ] && [ "$(id -u)" != 0 ]; then
-    command -v sudo >/dev/null || die 'Set SPORE_INSTALL_DIR to a writable directory or install sudo'
-    elevate=sudo
-fi
-[ -d "$dir" ] || $elevate mkdir -p "$dir"
-$elevate install -m 755 "$tmp/spore" "$dir/spore"
+mkdir -p "$dir"
+install -m 755 "$tmp/spore" "$dir/spore"
 echo "Installed Spore $tag to $dir/spore"
+case ":$PATH:" in
+    *":$dir:"*) ;;
+    *)
+        echo 'To run spore, add this line to your shell profile:'
+        printf 'export PATH="%s:$PATH"\n' "$(printf '%s' "$dir" | sed 's/["\\$`]/\\&/g')"
+        ;;
+esac
