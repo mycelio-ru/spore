@@ -1,0 +1,16 @@
+[logging]
+level = "info"
+
+[runtime]
+module_dir = "./src"
+
+[[module]]
+name = "hello"
+entrypoint = "main.js"
+
+[[instance]]
+id = "greeters"
+module = "hello"
+
+[[instance.vars]]
+recipient = "World"

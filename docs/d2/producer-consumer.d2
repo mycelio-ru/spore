@@ -1,0 +1,10 @@
+...@styles/mycelio
+direction: right
+*.style.border-radius: 12
+
+sender: "Producer\nmain.js"
+jobs: "jobs\n1 slot" {class: highlight}
+receiver: "Consumer\nconsumer.js"
+
+sender -> jobs: "send"
+jobs -> receiver: "recv"

@@ -65,7 +65,7 @@ fn loads_cpu_and_cuda_inference_examples() {
 
 #[test]
 fn resolves_all_documented_sections_before_opening_resources() -> anyhow::Result<()> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/config.toml");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/config/config.toml");
     let config = Config::parse(
         &std::fs::read_to_string(&path)?,
         path.parent().unwrap(),

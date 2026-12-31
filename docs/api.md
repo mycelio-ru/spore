@@ -1,5 +1,7 @@
 # JS API Spore
 
+Документация переезжает в [справочник встроенных API](modules/index.md). Новые страницы охватывают [рантайм](modules/runtime/index.md) и [обмен сообщениями](modules/messaging/index.md). Для остальных разделов настройки временно собраны [в конце этой страницы](#resource-settings). Перейти к нужному ресурсу можно из [карты конфигурации](config.md#declaration-map).
+
 Каждый инстанс выполняет JS-модуль в собственном контексте. По умолчанию рантайм регистрирует глобальные имена из таблицы. [Списки возможностей](ai/js-context.md#пример-конфигурации) в `[module.js]` и `[instance.js]` позволяют ограничить их до загрузки кода. Явный `capabilities = []` оставляет только стандартный JS. Ими можно пользоваться без импорта. Объекты тома, файла, канала, сообщения и кадра модуль получает во время выполнения. [Регистрация биндингов](../crates/runtime/src/bindings/mod.rs)
 
 | Глобальное имя | Точка входа | Назначение |
@@ -354,7 +356,7 @@ const text = Metric.encode(await registry.gather(), "text");
 
 Семейство содержит `{name, help, type, metrics}`. Каждый образец содержит `labels` и опциональный `timestampMs`. Для `counter`, `gauge` и `untyped` значение хранится в `value`. У `histogram` есть `count`, `sum`, `buckets: [{upperBound, cumulativeCount}]`, у `summary` — `count`, `sum`, `quantiles: [{quantile, value}]`. JS-коллектор может вернуть любой из пяти типов.
 
-`Metric.capabilities()` возвращает четыре булевых поля. `protobuf` и `push` всегда равны `true`. Поля `process` и `coarseTimer` равны `true` только на Linux. Эти значения показывают поддержку операций. Без [`[system.metrics.push]`](config.md#метрики-и-экспорт) вызов `registry.push()` отклоняет Promise.
+`Metric.capabilities()` возвращает четыре булевых поля. `protobuf` и `push` всегда равны `true`. Поля `process` и `coarseTimer` равны `true` только на Linux. Эти значения показывают поддержку операций. Без [`[system.metrics.push]`](config.md#system-metrics) вызов `registry.push()` отклоняет Promise.
 
 `[system.metrics] enabled = true` включает HTTP на `127.0.0.1:9091`. `GET /metrics` отдаёт `system`, `GET /metrics?registry=va` — только `va`. Неизвестный или закрытый для экспорта реестр даёт HTTP 404, пустой или повторный параметр `registry` — 400. При ошибке JS-коллектора HTTP отдаёт доступные семейства и число пропущенных коллекторов в `spore_scrape_collector_errors`. При выключенном HTTP остаются доступны прикладные метрики и явные привязки встроенных измерений. [Пример с двумя реестрами](../examples/project/metrics/README.md) · [Настройки и семейства метрик](ai/metrics.md)
 
@@ -2392,7 +2394,7 @@ console.log(finished === task, finished.status); // true canceled
 
 [Пример проекта](../examples/project/llm) объединяет `Tool.get` и `Model.get`. Модуль приложения передаёт описание функции в первом запросе, проверяет имя и число вызовов, запускает локальный обработчик и отправляет результат модели с исходным `toolCallId`. Второй запрос возвращает JSON. [Интеграционный тест](../crates/server/tests/chat.rs) запускает этот же код с локальным HTTP-сервером.
 
-Локальный инструмент можно вызвать из инстанса без агента и модели. Укажите в `input_schema` путь к [файлу JSON Schema](schemas/check_stock.json) относительно каталога TOML. Укажите экспортированную функцию модуля и перечислите разрешённые ID в `[[instance]]`. При явном выборе JS API включите `tool` для вызывающего кода.
+Локальный инструмент можно вызвать из инстанса без агента и модели. Укажите в `input_schema` путь к [файлу JSON Schema](../examples/config/schemas/check_stock.json) относительно каталога TOML. Укажите экспортированную функцию модуля и перечислите разрешённые ID в `[[instance]]`. При явном выборе JS API включите `tool` для вызывающего кода.
 
 ```toml
 [access]
@@ -3389,3 +3391,487 @@ instance_threads = 1
 | `console.log(...args)` | `undefined` | Преобразует аргументы в строки, соединяет пробелом и пишет одну запись уровня `info`. |
 
 Работающий пример обмена сообщениями и проверки сигнала остановки находится в [examples/project/pp](../examples/project/pp).
+
+<a id="resource-settings"></a>
+## Настройки ресурсов
+
+Общий формат TOML и глобальные секции описаны в [config.md](config.md). Здесь остаются параметры ресурсов, для которых ещё готовятся отдельные страницы.
+
+### Хуки инструментов и агентов
+
+Каждая точка подключения — массив таблиц с обязательными полями `module` и `handler`. Последнее поле задаёт имя экспортированной функции. Необязательные `capabilities` и `limits` задаются прямо в таблице хука. По умолчанию используются доступные модулю `console` и `bytes`. Если таймаут не задан и не унаследован, он равен 5 с. По умолчанию `background = false`. Для `before_*` значение `true` запрещено.
+
+| Владелец | Допустимые точки |
+|---|---|
+| `tool.hooks` | `before_tool`, `after_tool` |
+| `agent.task_hooks` | `before_run`, `after_run`, `on_pause`, `on_resume`, `on_cancel`, `before_step`, `after_step`, `before_model`, `after_model`, `before_tool`, `after_tool` |
+| `agent.hooks` | Все точки `agent.task_hooks`, а также `before_start`, `after_ready`, `before_delegate`, `after_delegate`, `before_fork`, `after_fork`, `before_dispose`, `after_dispose` |
+
+<a id="config-storage"></a>
+## Тома и базы данных
+
+```toml
+[[volume]]
+id = "state"
+backend = "fs"
+path = "./data"
+read_only = false
+
+[[volume]]
+id = "www"
+path = "./public"
+read_only = true
+
+[runtime.database]
+endpoint = "ws://127.0.0.1:8000"
+namespace = "spore"
+database = "main"
+username = "${SPORE_DB_USER}"
+password = "${SPORE_DB_PASSWORD}"
+
+[[database]]
+id = "catalog"
+mode = "external"
+endpoint = "ws://127.0.0.1:8000"
+namespace = "spore"
+database = "catalog"
+username = "${CATALOG_USER}"
+password = "${CATALOG_PASSWORD}"
+
+[database.retry]
+enabled = true
+max_attempts = 3
+initial_delay = "50ms"
+max_delay = "500ms"
+multiplier = 2
+jitter = true
+```
+
+- `[[volume]]` требует непустые `id` и `path`. Единственный поддерживаемый `backend` — `"fs"`, он же используется по умолчанию. При `read_only = false` (по умолчанию) каталог создаётся при необходимости. При `true` он должен существовать. Допустимы `[[volume.metrics]]`.
+- `[runtime.database]` требует `endpoint`. Это внешнее подключение с `namespace = "spore"` и `database = "main"` по умолчанию. Секция не принимает `id`, `mode`, `path` и `metrics`. Системная БД недоступна через `Database.get()`.
+- `[[database]]` требует `id` и `mode`. По умолчанию `namespace = "spore"` и `database = "spore"`. Допустимы `[[database.metrics]]`.
+- `mode = "external"` требует абсолютный `endpoint` с протоколом `ws`, `wss`, `http` или `https` без учётных данных. Для обоих внешних подключений `username` и `password` задают вместе или оба опускают.
+- `mode = "embedded"` принимает `path`, по умолчанию `"./data/database"`. **Ограничение текущей реализации** — [парсер](../crates/server/src/config/database.rs) принимает этот режим, но [открытие базы](../crates/agent/src/databases.rs) завершается ошибкой.
+- `[database.retry]` и `[runtime.database.retry]` задают повторы чтения. В примере приведены значения по умолчанию. `max_attempts` включает первую попытку. При `enabled = false` попытка одна. Задержки положительные, `initial_delay ≤ max_delay`. `multiplier` — положительное целое, `jitter` включает случайную составляющую.
+
+<a id="config-http"></a>
+## HTTP, WebSocket и статические файлы
+
+```toml
+[[http-client]]
+id = "provider"
+base_url = "https://provider.example/v1/"
+headers = { Accept = "application/json" }
+timeout = "10s"
+max_response_size = "1MiB"
+
+[[http-server]]
+id = "api"
+listen = "127.0.0.1:8080"
+module = "worker"
+timeout = "10s"
+max_request_size = "1MiB"
+max_in_flight = 16
+
+[[http-server.endpoint]]
+method = "GET"
+path = "/jobs/{id}"
+handler = "getJob"
+timeout = "3s"
+max_request_size = "64KiB"
+clients = [{ principal = "operator", token = "replace-me" }]
+
+[[http-server.websocket]]
+path = "/events"
+handler = "events"
+max_sessions = 16
+max_message_size = "1MiB"
+clients = [{ principal = "operator", token = "replace-me" }]
+
+[[http-server.static]]
+path = "/ui"
+volume = "www"
+index = "index.html"
+fallback = "index.html"
+
+[[http-server.openapi]]
+enabled = true
+path = "/docs"
+format = ["yaml", "json"]
+```
+
+**Исходящие запросы.** У `[[http-client]]` обязателен только `id`. `base_url` — абсолютный HTTP(S) URL. По умолчанию `timeout = "10s"`, `max_response_size = "1MiB"`, оба положительные. `headers` принимает таблицу строк или массив пар `[["X-Tag", "a"], ["X-Tag", "b"]]` для повторяющихся имён. Зарезервированы `connection`, `keep-alive`, `proxy-connection`, `transfer-encoding`, `upgrade`, `te`, `trailer`, `host` и `content-length`.
+
+**Входящие запросы.** У `[[http-server]]` обязательны `id` и `listen` в форме IP-адреса с портом. По умолчанию `timeout = "10s"`, `max_request_size = "1MiB"`, `max_in_flight = 16`. Все три положительные. `module` обязателен для JS-обработчиков. Для них требуется возможность `bytes`, для WebSocket также `websocket`.
+
+| Вложенное объявление | Обязательные поля | Остальные параметры |
+|---|---|---|
+| `[[http-server.endpoint]]` | `method`, `path`, `handler` | `clients`, `timeout` и `max_request_size`. Лимиты наследуются от сервера, их можно уменьшить |
+| `[[http-server.websocket]]` | `path`, `handler` | `clients`, положительные `max_sessions = 16` и `max_message_size = "1MiB"` |
+| `[[http-server.static]]` | `path`, `volume` | `index = "index.html"`, необязательный `fallback`. Оба пути внутри тома |
+| `[[http-server.openapi]]` | Нет, допускается одна секция | `enabled = false`, `path = "/"`, `format = ["yaml", "json"]`. Получаются пути `/openapi.yaml` и `/openapi.json` под заданным префиксом |
+
+- Методы — `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`. При отсутствии отдельного `HEAD` используется `GET`. `handler` — имя экспорта модуля сервера.
+- Путь начинается с `/`, без запроса и фрагмента. В endpoint и WebSocket допустимы до 25 уникальных параметров вида `{id}`, каждый занимает сегмент целиком. Сочетания метода и шаблона уникальны.
+- `clients` — непустой массив пар `principal` и `token` для Bearer-аутентификации. Токен состоит из видимых ASCII-символов, уникален внутри списка. Для endpoint и WebSocket список необязателен. Для публикаций MCP и A2A обязателен. `principal` ссылается на `[[principal]]`.
+
+[Сервер и маршруты](../crates/server/src/config/http.rs) · [Клиент](../crates/server/src/config/http/client.rs)
+
+<a id="config-models"></a>
+## Модели
+
+```toml
+[[model]]
+id = "vision"
+engine = "onnxruntime"
+path = "./models/vision.onnx"
+provider = "cpu"
+
+[[model]]
+id = "chat"
+engine = "openai-chat"
+http_client = "provider"
+model = "chat-model"
+stream = true
+enable_thinking = false
+max_context_tokens = 8192
+token_counting = "auto"
+
+[model.capabilities]
+vision = false
+audio = false
+video = false
+tools = true
+parallel_tool_calls = false
+structured_output = true
+
+[model.limits]
+max_concurrent_requests = 16
+max_queue_size = 128
+
+[model.retry]
+max_attempts = 1
+backoff = "500ms"
+max_backoff = "10s"
+
+[[model]]
+id = "vectors"
+engine = "openai-embeddings"
+base_url = "https://provider.example/v1/"
+model = "embedding-model"
+```
+
+У каждой модели обязательны `id` и `engine`. Остальные поля зависят от движка.
+
+| `engine` | Обязательно | Допустимо дополнительно |
+|---|---|---|
+| `onnxruntime` | `path` | `provider = "cpu"` или `"cuda"`. По умолчанию используется CPU. Для CUDA нужна [GPU-библиотека ONNX Runtime](../examples/project/inference/README.md#запуск-на-nvidia). Только для CUDA доступен `device_id ≥ 0`, по умолчанию `0`. Допустимы `[[model.metrics]]` |
+| `openai-chat` | `model` и базовый URL | `http_client`, `api_key`, `limits`, `retry`, `stream`, `enable_thinking`, `max_context_tokens`, `token_counting`, `capabilities` |
+| `openai-embeddings` | `model` и базовый URL | `http_client`, `api_key`, `limits`, `retry` |
+
+- Для внешних моделей `model` — имя у провайдера. Задать `base_url` ровно один раз, в модели или в её `http_client`. URL заканчивается на `/`, без учётных данных, запроса и фрагмента. Добавляется `chat/completions` либо `embeddings`.
+- `api_key` — строка ключа для Bearer, несовместимая с заголовком `Authorization` клиента. Можно указать `api_key = "${API_KEY}"`.
+- `[model.limits]` и `[model.retry]` в примере содержат значения по умолчанию. `max_concurrent_requests` и `max_attempts` положительные, `max_queue_size ≥ 0`, `0 ≤ backoff ≤ max_backoff`.
+- В чате `stream = false` по умолчанию. `enable_thinking` — необязательный флаг. `max_context_tokens` — необязательное положительное число. `token_counting` допускает `auto` (по умолчанию), `estimate`, `provider`, `local`. Для локального агента допустимы только `auto` и `estimate`.
+- Все шесть необязательных флагов `[model.capabilities]` показаны выше. Отсутствие флага означает, что поддержка неизвестна. `tools = false` несовместимо с `parallel_tool_calls = true`.
+
+[Выбор движка](../crates/server/src/config/model.rs) · [Настройки внешних моделей](../crates/inference/src/llm/model.rs)
+
+<a id="config-tools"></a>
+## Инструменты и MCP
+
+```toml
+[[tool]]
+id = "lookup"
+module = "worker"
+handler = "lookup"
+description = "Найти запись по ключу"
+input_schema = "schemas/lookup.json"
+capabilities = ["console"]
+context = ["call_id", "remaining_ms"]
+approval = "default"
+timeout = "30s"
+max_concurrent = 4
+
+[tool.annotations]
+read_only = true
+destructive = false
+open_world = false
+sensitive = false
+expensive = false
+
+[[tool]]
+id = "remote_lookup"
+mcp = { tool = "lookup", url = "https://tools.example/mcp" }
+
+[[mcp]]
+id = "published"
+http_server = "api"
+path = "/mcp"
+tools = ["lookup"]
+clients = [{ principal = "operator", token = "replace-me" }]
+```
+
+`[[tool]]` требует уникальный `id` из 1–64 символов `A–Z`, `a–z`, `0–9`, `_` или `-` и ровно одну цель.
+
+| Цель | Обязательные поля и ограничения |
+|---|---|
+| `module = "worker"` | Имя модуля, `handler` и `input_schema`. Допустим `capabilities`, по умолчанию доступные модулю `console` и `bytes` |
+| `instance = "workers"` | ID группы с `min = max = 1`, `handler` и `input_schema`. Возможности задаются в группе |
+| `[tool.mcp]` через HTTP | `tool` и `url`. Необязательный `http_client` задаётся в `[[tool]]`. URL может быть относительным к `base_url` клиента в пределах того же источника. HTTPS или HTTP на loopback |
+| `[tool.mcp]` через stdio | `tool` и `command`. `args` — массив строк, по умолчанию `[]`. Исключает `url` и `http_client` |
+
+- Для локальных целей `handler` — имя экспорта, `input_schema` — путь к [файлу JSON Schema](../examples/config/schemas/lookup.json) относительно каталога TOML. Встроенные схемы запрещены. Схема компилируется при загрузке без сети и может использовать внутренний `$ref`. `context` — массив из `call_id`, `agent_id`, `task_id`, `context_id`, `remaining_ms`, `read_artifact`, `emit`. По умолчанию пуст. Для `sensitive = true` поле `emit` исключается.
+- Для MCP имя удалённого инструмента непустое, до 512 байт. Контракт поступает от сервера. `handler`, `input_schema`, `capabilities` и непустой `context` запрещены. Заголовками `mcp-*` управляет транспорт.
+- Общие параметры — необязательные `description` и `hooks`, положительные `timeout = "30s"` и `max_concurrent = 4`, `approval` со значениями `default`, `always`, `never`. По умолчанию `default`. Режим `always` требует подтверждения. У агента есть собственные правила подтверждения.
+- Значения по умолчанию в `[tool.annotations]` — `read_only = false`, `destructive = true`, `open_world = true`, `sensitive = false`, `expensive = false`. Для инструмента только на чтение признак разрушительной операции не действует.
+- Встроенные имена агентов зарезервированы — `request_input`, `artifact_list`, `artifact_info`, `artifact_read`, `artifact_create`, `artifact_publish`, `artifact_delete`, `memory_list`, `memory_get`, `memory_search`, `memory_save`, `memory_update`, `memory_delete`, `memory_relate`.
+
+**Публикация через `[[mcp]]`.** Все пять полей в примере обязательны. `tools` — непустой список уникальных локальных инструментов с объектными аргументами. Повторный экспорт удалённого MCP-инструмента и перенос аргументов в HTTP-заголовки не поддерживаются. Путь фиксированный, без конфликта с маршрутами и статическими префиксами. Для вызова проверяются `view` и `call`.
+
+[Объявления инструментов](../crates/server/src/config/tool.rs) · [Исполнение](../crates/runtime/src/tools/calls.rs) · [Подключения MCP](../crates/runtime/src/tools/mcp/client.rs)
+
+<a id="config-memory"></a>
+## Долговременная память
+
+```toml
+[[memory]]
+id = "notes"
+
+[memory.limits]
+max_entries = 100000
+max_entry_size = "64KiB"
+max_storage_size = "1GiB"
+
+[memory.extraction]
+enabled = true
+model = "chat"
+triggers = ["task_completed"]
+conflict = "append"
+instruction = "Сохраняй только явно подтверждённые предпочтения."
+
+[memory.extraction.limits]
+max_tokens = 4096
+timeout = "30s"
+max_concurrent_tasks = 1
+```
+
+`[[memory]]` требует непустой `id` без `*` и наличие `[runtime.database]`. Обе таблицы лимитов необязательны, в примере указаны их значения по умолчанию. Все лимиты положительные. Размер записи ограничен общей квотой. Квоты ресурса действуют на все его области вместе.
+
+Извлечение по умолчанию выключено. При `enabled = true` обязательна `model` типа `openai-chat`. Если заданы `triggers` и `conflict`, поддерживаются только показанные значения. `instruction` — необязательная дополнительная инструкция. Для доступа агента используется отдельная привязка ниже.
+
+[Объявление памяти и привязки](../crates/agent/src/memory/config.rs) · [Хранение и поиск](ai/memory.md)
+
+<a id="config-agents"></a>
+## Агенты, задачи и A2A
+
+```toml
+[[agent]]
+id = "assistant"
+name = "Помощник"
+description = "Отвечает на вопросы по каталогу"
+model = "chat"
+instruction = "Используй каталог для проверки данных."
+tools = ["lookup"]
+roles = ["reader"]
+agents = [{ id = "expert" }]
+
+[[agent.access.model]]
+id = "chat"
+actions = ["run"]
+
+[[agent.access.memory]]
+id = "notes"
+actions = ["read", "write"]
+
+[[agent.memory]]
+id = "notes"
+scope = "agent"
+access = "read-write"
+recall = "auto"
+max_entries = 5
+max_tokens = 512
+
+[agent.context]
+concurrency = "sequential"
+max_tokens = 8192
+reserve_tokens = 1639
+strategy = "truncate"
+compact_threshold = 0.8
+compact_target = 0.5
+
+[agent.limits]
+max_concurrent_tasks = 8
+max_queue_size = 100
+queue_overflow = "reject"
+max_steps = 32
+max_tool_calls = 100
+max_input_tokens = 49152
+max_output_tokens = 16384
+max_tokens = 65536
+timeout = "5m"
+input_timeout = "1h"
+max_events = 10000
+max_tool_result_size = "1MiB"
+max_artifact_size = "10MiB"
+max_storage_size = "256MiB"
+
+[agent.permissions]
+read_only = false
+allow_destructive = true
+allow_open_world = true
+
+[agent.approval]
+destructive = true
+open_world = true
+sensitive = false
+expensive = false
+timeout = "1h"
+on_timeout = "reject"
+
+[agent.input]
+handler = "expert"
+
+[agent.recovery]
+volume = "state"
+
+[agent.tasks]
+max_count = 500
+ttl = "30d"
+
+[agent.artifacts]
+persist = true
+volume = "state"
+max_versions = 3
+max_count = 100
+ttl = "7d"
+
+[[agent.expose]]
+http_server = "api"
+path = "/assistant"
+card_path = "/.well-known/agent-card.json"
+public_url = "http://127.0.0.1:8080/assistant"
+clients = [{ principal = "operator", token = "replace-me" }]
+accept_client_contexts = false
+artifact_input_modes = ["image/png"]
+artifact_output_modes = ["application/json"]
+artifact_inline_size = "64KiB"
+
+[[agent.expose.skills]]
+id = "catalog"
+name = "Поиск"
+description = "Поиск по каталогу"
+tags = ["catalog"]
+examples = ["Найди запись по ключу"]
+
+[[agent]]
+id = "expert"
+
+[agent.a2a]
+card_url = "https://expert.example/.well-known/agent-card.json"
+```
+
+### Объявление, права и инструменты
+
+- У каждого агента обязателен уникальный непустой `id` без `*`. `name` и `description` необязательны. Для публикации имя по умолчанию равно ID, описание — имени.
+- Локальному агенту нужны непустая `instruction` и `model` типа `openai-chat`. Проверяется разрешение `model.run`. Для работы с инструментами модель должна допускать `tools`.
+- `tools` — список уникальных имён объявленных или встроенных инструментов. При подключённой памяти автоматически добавляются `memory_list`, `memory_get` и `memory_search`, кроме случая `tools = []`. Инструменты изменения памяти при наличии привязок требуют хотя бы одну привязку `read-write`.
+- `roles`, `access` и [хуки](../crates/server/src/config/hooks.rs) `hooks`, `task_hooks` необязательны. В `[[agent.agents]]` каждое поле `id` указывает на объявленного агента. Записи уникальны. В примере использована равнозначная запись массивом таблиц. Если задан `[agent.input]`, обязателен `handler` с ID другого агента из этого списка.
+- У `[[agent.memory]]` обязательны `id` ресурса, `scope` (`user`, `agent`, `shared`) и `access` (`read`, `read-write`). Ресурс можно подключить один раз. Для `user` нужен инициатор с идентичностью principal. Проверяются права `read` и при необходимости `write`. `recall` — `manual` (по умолчанию), `auto` или `always`. Положительные `max_entries` и `max_tokens` ограничивают выборку для контекста.
+- `[agent.permissions]` фильтрует инструменты по аннотациям. `read_only` по умолчанию `false`. Значение `false` у `allow_destructive` или `allow_open_world` исключает соответствующие инструменты. По умолчанию эти ограничения отсутствуют.
+- `[agent.approval]` запрашивает подтверждение по признакам `destructive`, `open_world`, `sensitive` и `expensive`. По умолчанию все четыре выключены. `timeout` положительный, по умолчанию `"1h"`. Единственное допустимое действие `on_timeout` — `reject`.
+
+### Контекст, лимиты и хранение
+
+| Секция | Правила |
+|---|---|
+| `[agent.context]` | `concurrency` — `sequential` (по умолчанию), `parallel` или `reject`. `strategy` — `truncate` (по умолчанию) или `error` |
+| Размер окна | `max_tokens` берётся из `model.max_context_tokens`, иначе `8192`. Явное значение не может превышать предел модели. `reserve_tokens` по умолчанию равен 1/5 окна с округлением вверх. Оба значения положительные, резерв меньше окна |
+| Сжатие истории | `0 < compact_target < compact_threshold ≤ 1`, по умолчанию `0.5` и `0.8` соответственно |
+| `[agent.limits]` | Все поля и значения по умолчанию показаны выше. Счётчики неотрицательные. Параллелизм, очередь, число шагов и оба таймаута положительные. `max_events ≥ 5`, `max_tool_result_size ≥ 128B`. `queue_overflow` допускает только `reject` |
+| `[agent.recovery]` | Если задана, указать ровно одно поле — `volume` с ID записываемого тома или `database` с ID именованной БД |
+| `[agent.tasks]` | Необязательные `max_count` и `ttl` ограничивают хранение задач |
+| `[agent.artifacts]` | `persist = false` по умолчанию. Для сохранения нужен записываемый `volume` здесь или `runtime.artifact_volume`. Необязательны `max_versions`, `max_count` и `ttl` |
+
+Счётчики хранения положительные. `ttl` задаётся положительной длительностью с единицей `ms`, `s`, `m`, `h` или `d`. Без указания соответствующий предел хранения не задан.
+
+### Удалённый агент и публикация
+
+- Удалённому агенту требуется `[agent.a2a]` с `card_url`. Допустим необязательный `http_client` с правом `request` и тем же источником, если задан `base_url`. Запрещены локальные `model`, `instruction`, `tools`, привязки памяти и `expose`.
+- Каждая `[[agent.expose]]` публикует локального агента. Обязательны `http_server`, `path` и непустой `clients`. `card_path` по умолчанию `/.well-known/agent-card.json`. Пути фиксированные, разные и свободные. `public_url` по умолчанию строится из `http://`, `listen` и `path`. Путь должен совпадать, порт не может быть нулевым, строка запроса запрещена. Адреса A2A требуют HTTPS, для loopback допустим HTTP.
+- `accept_client_contexts = false` по умолчанию. `artifact_input_modes` и `artifact_output_modes` — списки MIME-типов, по умолчанию пустые. В карточку всегда включается `text/plain`. Необязательный `artifact_inline_size ≥ 0B` требует непустого `artifact_output_modes`.
+- В `[[agent.expose.skills]]` обязательны уникальный `id`, `name`, `description` и строковый массив `tags`. `examples` — необязательный массив строк.
+
+[Агенты](../crates/server/src/config/agent.rs) · [Лимиты](../crates/agent/src/limits.rs) · [Окно](../crates/agent/src/window.rs) · [Публикация A2A](../crates/server/src/config/http/a2a.rs)
+
+<a id="config-signal"></a>
+## Аудио, устройства, процессоры и сигнальные графы
+
+```toml
+[[audio-input]]
+id = "mic"
+device = "default"
+format = "S16"
+sample_rate = "48kHz"
+channels = 1
+
+[[audio-output]]
+id = "speaker"
+device = "default"
+
+[[signal-device]]
+id = "radio"
+backend = "soapy"
+[signal-device.options]
+driver = "rtlsdr"
+
+[[signal-device]]
+id = "recording"
+backend = "sigmf"
+[signal-device.options]
+path = "./data/capture.sigmf-meta"
+block_frames = 4096
+
+[[signal-processor]]
+id = "nfm"
+path = "./plugins/libnfm.so"
+[signal-processor.params]
+freq = "445949200Hz"
+
+[[channel]]
+id = "iq"
+capacity = 8
+type = "signal"
+
+[[channel]]
+id = "audio"
+capacity = 4
+publish = true
+
+[[channel]]
+id = "carrier"
+capacity = 4
+publish = true
+
+[[signal-graph]]
+id = "receiver"
+[signal-graph.ports]
+"signal-device.radio.iq_out" = "iq"
+"signal-processor.nfm.iq_in" = "iq"
+"signal-processor.nfm.audio_out" = "audio"
+"signal-processor.nfm.carrier_out" = "carrier"
+```
+
+| Объявление | Обязательные поля | Параметры и ограничения |
+|---|---|---|
+| `[[audio-input]]`, `[[audio-output]]` | `id` | `device = "default"`, `format` — `F32` или `S16`, `sample_rate` и `channels` положительные. Для прямого доступа по умолчанию `F32`, 48000 Гц, один канал. В графе без явного формата допустимы оба. Захват в графе только моно |
+| `[[signal-device]]` | `id`, `backend` | `options` — таблица параметров устройства. Встроенные реализации — `soapy` и `sigmf` |
+| `[[signal-processor]]` | `id`, `path` к библиотеке | `params` — таблица параметров плагина, по умолчанию пустая. Имена, типы и диапазоны определяет плагин. Для целочисленного параметра `freq_hz` с единицей `Hz` используйте в TOML `freq = "433.5MHz"`. В JS и ABI имя `freq_hz` сохраняется |
+| `[[signal-graph]]` | `id`, непустая таблица `ports` | Каждая строка сопоставляет полное имя порта с ID объявленного канала. Имя порта заключают в кавычки для сохранения точек |
+
+- `soapy` передаёт пары из `options` драйверу. Значениями могут быть строки, целые, конечные вещественные числа и логические значения.
+- `sigmf` требует `options.path` к `.sigmf-meta`. Поддерживаются `ci8` и `cu8`, одно описание захвата с нулевого отсчёта. `block_frames` от 1 до 4096, по умолчанию 4096. Для явной калибровки задают вместе конечный `zero_code` и положительный конечный `full_scale`.
+- Порты — `signal-device.<id>.iq_out` и `iq_in`, `audio-input.<id>.pcm_out`, `audio-output.<id>.pcm_in`, `signal-processor.<id>.<порт>`. У SigMF доступен только `iq_out`.
+- При подготовке графа проверяются порты плагинов, совместимость режимов и наличие источника для каждого потока. Нельзя привязать вход к `pipe.src`, создать цикл зависимостей процессоров или использовать одно радиоустройство для приёма и передачи в одном графе. На граф допускается один передатчик.
+
+[Связывание портов](../crates/server/src/config/signal.rs) · [Проверка графа](../crates/signal/src/graph/plan.rs) · [Пример проекта](../examples/project/echo/config.toml)

@@ -92,7 +92,7 @@ sha256sum Cargo.lock
 
 #### 2.1.3. Собрать Spore через Make
 
-Для текущего [Makefile](../../Makefile) дополнительно установить Zig для Linux AArch64 и cargo-zigbuild по [инструкции по сборке](../../README.md#сборка). В `/opt/spore` проверить версию glibc командой `getconf GNU_LIBC_VERSION` и выполнить команду для своей платы. Число [параллельных задач Cargo](https://doc.rust-lang.org/cargo/reference/config.html#buildjobs) ограничено с учётом памяти платы. ONNX Runtime понадобится при открытии модели.
+Для текущего [Makefile](../../Makefile) дополнительно установить Zig для Linux AArch64 и cargo-zigbuild по [инструкции по сборке](../installation.md#build-from-source). В `/opt/spore` проверить версию glibc командой `getconf GNU_LIBC_VERSION` и выполнить команду для своей платы. Число [параллельных задач Cargo](https://doc.rust-lang.org/cargo/reference/config.html#buildjobs) ограничено с учётом памяти платы. ONNX Runtime понадобится при открытии модели.
 
 ##### 2.1.3.1. Сборка на Orin NX
 

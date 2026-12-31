@@ -1,0 +1,30 @@
+[logging]
+level = "info"
+
+[runtime]
+module_dir = "./src"
+instance_threads = 1
+
+[[channel]]
+id = "jobs"
+capacity = 1
+publish = true
+
+[[module]]
+name = "producer"
+entrypoint = "main.js"
+
+[[module]]
+name = "consumer"
+entrypoint = "consumer.js"
+
+[[instance]]
+id = "senders"
+module = "producer"
+
+[[instance.vars]]
+count = 3
+
+[[instance]]
+id = "receivers"
+module = "consumer"
