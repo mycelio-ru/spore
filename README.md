@@ -5,7 +5,11 @@
 
 # Spore
 
-Spore is a Rust runtime for JavaScript applications. Define modules, instance groups, channels, and resources in TOML. Write the application logic in JavaScript. You can run a pair of workers, handle HTTP requests, process media, or connect an agent to models and tools.
+Spore is a runtime for building autonomous applications and AI agents, with a focus on edge AI.
+
+Spore runs JavaScript modules in isolation, processes streaming data, and connects applications to local and cloud-based AI models, hardware, and external services. You build application logic from independent components that communicate with one another. Spore’s native Rust core handles resource-intensive operations.
+
+Spore is designed for robotics, industrial automation, intelligent video analytics, and multi-agent applications.
 
 **[Install Spore](docs/installation.md)** · **[Run Hello World](docs/getting-started.md)** · **[Read the documentation](docs/index.md)**
 
@@ -14,6 +18,7 @@ Spore is a Rust runtime for JavaScript applications. Define modules, instance gr
 - [Send jobs between two instances](docs/guides/producer-consumer.md) on one worker thread.
 - [Understand the engine](docs/engine.md) and how it schedules and restarts instances.
 - Look up [CLI commands](docs/cli.md), [configuration](docs/config.md), or [built-in APIs](docs/modules/index.md).
+- [Design an application](docs/best-practices/index.md) or [deploy and monitor a service](docs/operations/index.md).
 - [Browse the example projects](examples/README.md) or [build Spore from source](docs/installation.md#build-from-source).
 
-Documentation tracks `main`. See [GitHub Releases](https://github.com/mycelio-ru/spore/releases) for versioned binaries and the rolling `latest` build.
+Documentation tracks `main`. Check the [changelog](CHANGELOG.md) for unreleased changes. See [GitHub Releases](https://github.com/mycelio-ru/spore/releases) for versioned binaries and the rolling `latest` build.

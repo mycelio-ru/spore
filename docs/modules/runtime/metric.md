@@ -88,10 +88,28 @@ A nonempty `labelNames` list returns a vector. Select a series with `labels({str
 ### Measure and collect
 
 - `histogram.startTimer()` returns a timer. Call `stop()` once to observe elapsed seconds or `discard()` to skip recording. `histogram.time(fn)` also measures failures and waits for returned promises.
-- `counter.local()` and `histogram.local()` buffer updates in one instance. Call `flush()` to publish. Normal completion flushes remaining updates. An uncaught exception discards them.
+- `counter.local()` and `histogram.local()` buffer updates in one instance. Call `flush()` to publish. Set `flushIntervalMs` to check for a due flush on each update. Local vectors support `labels`, `remove` and `flush`. Local histograms can discard buffered values with `clear()`. Normal completion flushes remaining updates. An uncaught exception discards them.
 - `registry.pullingGauge(name, options, fn)` reads a number from a synchronous callback. `registry.collector({descriptors, collect})` registers a custom collector. JS callbacks run in the owning instance and are removed when it stops.
 - `await registry.gather()` returns metric families. Use `Metric.encode(families, "text")` for a string or `"protobuf"` for bytes. `Metric.contentType(format)` provides the corresponding MIME type.
 - `await registry.push({job})` sends a snapshot to the configured Pushgateway. The default `replace` mode uses PUT. Use `mode: "add"` for POST. A platform support flag does not configure a destination.
+
+On Linux, pass `{coarse: true}` to `startTimer` or as the second argument of `time` for a coarse clock. Check `Metric.capabilities().coarseTimer` before using it.
+
+### Collectors and export
+
+Use `registry.register(collector)` and `registry.unregister(collector)` to manage existing application collectors. Repeated explicit registration fails. On Linux, `registry.process({pid, namespace})` can collect a specific process. Omit the options for Spore itself.
+
+A custom collector declares descriptors with `name`, `help` and optional `labelNames` and `constLabels`. Its synchronous `collect` callback returns families with `name`, `help`, `type` and `metrics`. Each sample has `labels` and optional `timestampMs`.
+
+| Family type | Sample fields |
+|---|---|
+| `counter`, `gauge`, `untyped` | `value` |
+| `histogram` | `count`, `sum`, `buckets` with `upperBound` and `cumulativeCount` |
+| `summary` | `count`, `sum`, `quantiles` with `quantile` and `value` |
+
+Use `collector.describe()` to inspect descriptors and `await collector.collect()` for one collector's families. Explicit collection rejects on a JS collector error. The HTTP exporter returns available families and reports skipped collectors in `spore_scrape_collector_errors`. Request `/metrics` for the system registry or `/metrics?registry=jobs` for the example above. A missing or private registry gives HTTP 404. Empty or repeated registry parameters give HTTP 400.
+
+To push a subset, pass either `collectors` or prepared `families` alongside `job`. A named registry adds `spore_registry`. For host grouping, pass `grouping: Metric.hostnameGroupingKey()` to include an `instance` label. A push requires [a configured destination](../../config.md#system-metrics).
 
 ### Permissions and errors
 
@@ -99,4 +117,4 @@ Enable `metric` when limiting capabilities. A named registry requires `write` to
 
 ## See also
 
-[Runtime](index.md) · [Access](access.md) · [Exporter settings](../../config.md#system-metrics)
+[Runtime](index.md) · [Monitoring](../../operations/monitoring.md) · [Access](access.md) · [Exporter settings](../../config.md#system-metrics)

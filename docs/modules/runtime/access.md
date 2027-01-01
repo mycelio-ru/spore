@@ -70,6 +70,12 @@ Both checks take two required strings. Use `kind:id` as the resource and an acti
 
 In an instance, all three identities refer to the current run. An HTTP or WebSocket handler with configured clients preserves the authenticated principal across `await`. Without a client list, the initiator is anonymous. Avoid retaining one caller's private data for subsequent requests.
 
+### Agent handles
+
+Use `Access.current().can("agent:" + agent.id, "run")` to check a temporary agent. A fresh builder uses the creator's authority. Copies and forks also depend on the source agent. Spore checks the initiator before filtering task and context collections and rechecks access on handles, including saved results after disposal.
+
+In strict mode, revoking `view` can reject a pending event read with `AccessDeniedError` and close an A2A stream. Revoking `run` can fail a queued task with `ACCESS_DENIED` at dispatch. A previously copied value such as `task.metadata` remains in JavaScript memory. Keep private copies separate across callers.
+
 ## Errors
 
 - `TypeError` means the resource or action argument is invalid.

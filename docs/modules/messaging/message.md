@@ -34,7 +34,7 @@ console.log("Job", Codec.unmarshal(job.getField("id")));
 
 Changing the builder leaves previously built messages intact. Delivering or forwarding a message shares the underlying bytes, pixels, or samples. The queue counts the message as one item regardless of field count. Holding a stream block retains its pool buffer.
 
-Use `Codec.marshal(value)` for JSON-compatible metadata. Pass the resulting bytes to `Codec.unmarshal` at the receiver. A class instance needs an explicit representation if you want to rebuild it in another context.
+Use [`Codec.marshal(value)`](../data/codec.md) for JSON-compatible metadata. Pass the resulting bytes to `Codec.unmarshal` at the receiver. A class instance needs an explicit representation if you want to rebuild it in another context.
 
 ## Errors
 

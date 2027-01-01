@@ -876,7 +876,7 @@ mod tests {
             .unwrap();
         register(ctx).unwrap();
         let store = crate::agents::store::Store::default();
-        let reference = include_str!("../../../../docs/api.md");
+        let reference = include_str!("../../../../docs/modules/index.md");
         let mut codes = std::collections::BTreeSet::new();
         let mut names = std::collections::BTreeSet::new();
         for &(code, name, kind) in CLASSES {

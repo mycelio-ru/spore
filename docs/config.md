@@ -66,7 +66,7 @@ Use a whole number for sizes. Durations and frequencies must resolve to whole mi
 | `instance_threads` | Automatic | Positive integer specifying the shared worker pool size |
 | `max_temporary_agents` | `32` | Maximum number of temporary agents |
 | `artifact_volume` | Unset | ID of the writable volume for shared artifacts |
-| `embedding_model` | Unset | ID of the `openai-embeddings` model for memory |
+| `embedding_model` | Unset | ID of the [embeddings model](modules/inference/embeddings.md) for memory |
 | `database` | Unset | System database for agent state and memory |
 
 Automatic pool sizing takes the smaller of the available logical CPUs and the sum of group maxima. If CPU detection fails, Spore uses one CPU for this calculation. With zero total capacity, it starts no instance workers. An explicit thread count overrides the automatic cap when capacity is positive. See [scheduling](engine.md#scheduling).
@@ -75,7 +75,7 @@ Automatic pool sizing takes the smaller of the available logical CPUs and the su
 
 `[runtime.database]` opens an external system connection. Supply an absolute `endpoint` with a `ws`, `wss`, `http`, or `https` scheme. Set `username` and `password` together or omit both. Keep credentials out of the endpoint. The defaults are `namespace = "spore"` and `database = "main"`.
 
-This table takes no `id`, `mode`, `path`, or `metrics`. Declare a separate `[[database]]` to use `Database.get()`. Configure read retries in `[runtime.database.retry]`. The [full example](#complete-configuration) shows the equivalent named database fields under `[database.retry]`.
+This table takes no `id`, `mode`, `path`, or `metrics`. Declare a separate `[[database]]` to use `Database.get()`. Configure [read retries](modules/storage/database.md#read-retries) in `[runtime.database.retry]`.
 
 ### Access
 
@@ -104,7 +104,7 @@ For `registry.push()`, set an absolute HTTP or HTTPS `url` under `[system.metric
 
 ## Declaration map
 
-Follow a declaration to its configuration details. Links into the [existing API reference](api.md) lead to sections in Russian while translation is underway.
+Follow a declaration to its configuration details.
 
 | Declaration | What it connects |
 |---|---|
@@ -112,23 +112,23 @@ Follow a declaration to its configuration details. Links into the [existing API 
 | [`[[instance]]`](modules/runtime/instance.md#configuration) | A group, its module, variables and scheduling |
 | [`[[channel]]`](modules/messaging/channel.md#configuration) | A typed stream of values |
 | [`[[pipe]]`](modules/messaging/pipe.md#configuration) | A source channel and one or more destinations |
-| [`[[volume]]`](api.md#config-storage) | A filesystem directory |
-| [`[[database]]`](api.md#config-storage) | A named database connection |
-| [`[[model]]`](api.md#config-models) | An ONNX file, chat model, or embeddings provider |
-| [`[[agent]]`](api.md#config-agents) | A local agent or remote A2A endpoint |
-| [`[[memory]]`](api.md#config-memory) | Stored notes, models and the system database |
-| [`[[tool]]`](api.md#config-tools) | A module, instance group or external MCP tool |
-| [`[[mcp]]`](api.md#config-tools) | Tools exposed by an HTTP server |
-| [`[[http-client]]`](api.md#config-http) | An outbound client with a base URL and limits |
-| [`[[http-server]]`](api.md#config-http) | An address, routes, handlers and static files |
+| [`[[volume]]`](modules/storage/volume.md#configuration) | A filesystem directory |
+| [`[[database]]`](modules/storage/database.md#configuration) | A named database connection |
+| [`[[model]]`](modules/inference/model.md#configuration) | An ONNX file, chat model, or embeddings provider |
+| [`[[agent]]`](modules/agents/agent.md#configuration) | A local agent or remote A2A endpoint |
+| [`[[memory]]`](modules/agents/memory.md#configuration) | Stored notes, models and the system database |
+| [`[[tool]]`](modules/agents/tool.md#configuration) | A module, instance group or external MCP tool |
+| [`[[mcp]]`](modules/agents/mcp.md#configuration) | Tools exposed by an HTTP server |
+| [`[[http-client]]`](modules/network/http-client.md#configuration) | An outbound client with a base URL and limits |
+| [`[[http-server]]`](modules/network/http-server.md#configuration) | An address, routes, handlers and static files |
 | [`[[role]]`](modules/runtime/access.md#configuration) | A named set of grants |
 | [`[[principal]]`](modules/runtime/access.md#configuration) | An identity with roles, grants and attributes |
 | [`[[metrics]]`](modules/runtime/metric.md#configuration) | A named metrics registry |
-| [`[[signal-device]]`](api.md#config-signal) | A device or recording |
-| [`[[signal-processor]]`](api.md#config-signal) | A DSP plugin and its parameters |
-| [`[[audio-input]]`](api.md#config-signal) | A PCM capture device |
-| [`[[audio-output]]`](api.md#config-signal) | An audio playback device |
-| [`[[signal-graph]]`](api.md#config-signal) | Signal ports and channels |
+| [`[[signal-device]]`](modules/signal/device.md#configuration) | A device or recording |
+| [`[[signal-processor]]`](modules/signal/processor.md#configuration) | A DSP plugin and its parameters |
+| [`[[audio-input]]`](modules/media/audio-input.md#configuration) | A PCM capture device |
+| [`[[audio-output]]`](modules/media/audio-output.md#configuration) | An audio playback device |
+| [`[[signal-graph]]`](modules/signal/graph.md#configuration) | Signal ports and channels |
 
 ## Complete configuration
 

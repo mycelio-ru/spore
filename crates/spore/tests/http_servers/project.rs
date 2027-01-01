@@ -2,7 +2,9 @@ use super::*;
 use serde_json::Value;
 use std::{fs, io::ErrorKind};
 
-const JS_API: &str = include_str!("../../../../docs/api.md");
+const SERVER: &str = include_str!("../../../../docs/modules/network/http-server.md");
+const CLIENT: &str = include_str!("../../../../docs/modules/network/http-client.md");
+const WEBSOCKET: &str = include_str!("../../../../docs/modules/network/websocket.md");
 const REPORT: &[u8] = b"%PDF-1.4\n%\xff\xfe\n%%EOF\n";
 const PAGE: &str = "<!doctype html><title>Operator</title>";
 
@@ -10,16 +12,15 @@ fn write_project(dir: &Path, operator: SocketAddr, diagnostics: SocketAddr, metr
     for subdir in ["src", "admin/dist", "reports"] {
         fs::create_dir_all(dir.join(subdir)).unwrap();
     }
-    let (_, ws) = HTTP_DOC.split_once("### 4.1. WebSocket").unwrap();
     let routes = [
-        code_block(JS_API, "```js\n// operator.js\n"),
-        code_block(JS_API, "```js\n// events.js\n"),
+        code_block(SERVER, "```js\n// operator.js\n"),
+        code_block(WEBSOCKET, "```js\n// events.js\n"),
     ]
     .join("\n");
     fs::write(dir.join("src/operator.js"), routes).unwrap();
     fs::write(
         dir.join("src/client.js"),
-        code_block(JS_API, "```js\n// client.js\n"),
+        code_block(CLIENT, "```js\n// client.js\n"),
     )
     .unwrap();
     fs::write(
@@ -36,7 +37,7 @@ fn write_project(dir: &Path, operator: SocketAddr, diagnostics: SocketAddr, metr
     .unwrap();
 
     let mut config: toml::Table = code_block(HTTP_DOC, "```toml\n").parse().unwrap();
-    let ws: toml::Table = code_block(ws, "```toml\n").parse().unwrap();
+    let ws: toml::Table = code_block(WEBSOCKET, "```toml\n").parse().unwrap();
     config["http-server"][0]
         .as_table_mut()
         .unwrap()

@@ -29,7 +29,7 @@ With `block`, a full buffer makes the next send wait. A zero-capacity channel re
 | `bytes` | A `Bytes` buffer, possibly empty |
 | `image` | An `Image` |
 | `tensor` | A `Tensor`, including a view |
-| `signal` | A stream block from a signal graph |
+| `signal` | A [stream block](../signal/graph.md#stream-blocks) from a signal graph |
 
 Type constraints propagate through [pipes](pipe.md) in both directions. A signal port implies `signal`. Without a constraint, the type is `message`. Conflicting types and signal channels without a graph port fail during configuration loading.
 
@@ -78,4 +78,4 @@ The `channel` capability enables `message` and its dependencies. Under [strict a
 
 ## See also
 
-[Messaging](index.md) · [Message fields](message.md) · [Channel metrics](../runtime/metric.md#resource-metrics)
+[Messaging](index.md) · [Choosing capacity](../../best-practices/messaging.md) · [Message fields](message.md) · [Channel metrics](../runtime/metric.md#resource-metrics)

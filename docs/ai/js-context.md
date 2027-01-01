@@ -61,7 +61,7 @@ ctx.call(&module, "handler", args).await?;
 | Данные | `bytes`, `codec`, `message`, `tensor`, `image`, `canvas` |
 | Обмен и хранение | `channel`, `volume`, `database`, `http_client`, `websocket` |
 | Медиа и сигналы | `audio`, `media` (Grabber и Recorder), `signal` |
-| Вычисления и агенты | `model`, `tool`, `agent`, [`memory`](../api.md#memory) |
+| Вычисления и агенты | `model`, `tool`, `agent`, [`memory`](../modules/agents/memory.md) |
 
 Набор фиксируем при создании до первого импорта. Необходимые типы данных подключаем автоматически. Возможности ввода-вывода требуют явного разрешения. Например, `Message` можно использовать без каналов. При отключённом `channel` не устанавливаем `Channel`, `ChannelClosedError` и `ChannelAccess`. Отключённые операции должны оставаться недоступными и через объекты, полученные от нативных методов.
 
@@ -113,7 +113,7 @@ max_call_depth = 128
 execution_timeout = "30s"
 ```
 
-Пример [обработчика готовности инстанса](../api.md#готовность-инстанса). Лимит объёма оперативной памяти `js.limits.memory` пока отклоняется при загрузке. Возможность `capabilities = ["memory"]` подключает [JS API долговременной памяти](../api.md#memory).
+Пример [обработчика готовности инстанса](../modules/runtime/hooks.md). Лимит объёма оперативной памяти `js.limits.memory` пока отклоняется при загрузке. Возможность `capabilities = ["memory"]` подключает [JS API долговременной памяти](../modules/agents/memory.md).
 
 ```toml
 [instance.hooks]

@@ -1,0 +1,22 @@
+[logging]
+level = "info"
+
+[runtime]
+module_dir = "./src"
+
+[[volume]]
+id = "source"
+path = "./asset"
+read_only = true
+
+[[volume]]
+id = "results"
+path = "./output"
+
+[[module]]
+name = "summarize"
+entrypoint = "main.js"
+
+[[instance]]
+id = "report"
+module = "summarize"

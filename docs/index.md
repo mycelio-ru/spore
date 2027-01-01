@@ -46,7 +46,16 @@ To pass work between instances, declare a channel and let one instance send a me
 | Understand imports, scheduling, and restarts | [Execution engine](engine.md) |
 | Connect resources by ID or check a default | [Configuration](config.md) |
 | Look up a method or choose a capability | [Built-in APIs](modules/index.md) |
+| Serve HTTP requests or open a WebSocket | [Networking](modules/network/index.md) |
+| Process a file or query records | [Storage](modules/storage/index.md) |
+| Choose a binary or numerical representation | [Data representations](modules/data/index.md) |
+| Run a local model or send a chat request | [Inference](modules/inference/index.md) |
+| Capture frames, edit images or play audio | [Media](modules/media/index.md) |
+| Replay recordings or build a DSP plugin | [Signal processing](modules/signal/index.md) |
+| Run a task with tools and memory | [Agents](modules/agents/index.md) |
 | Try a working project | [Guides](guides/index.md) |
+| Choose queue sizes, permissions or retry policies | [Design recommendations](best-practices/index.md) |
+| Deploy, monitor or troubleshoot a service | [Operations](operations/index.md) |
 | Check what a term means | [Glossary](glossary.md) |
 
-These pages track `main`. For the APIs still being moved, see the [existing reference in Russian](api.md).
+These pages track `main`.

@@ -1,0 +1,17 @@
+[logging]
+level = "info"
+
+[runtime]
+module_dir = "./src"
+
+[[module]]
+name = "annotate"
+entrypoint = "main.js"
+
+[[instance]]
+id = "video"
+module = "annotate"
+
+[[instance.vars]]
+source = "source.mkv"
+output = "marked.mkv"

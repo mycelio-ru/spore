@@ -71,7 +71,7 @@ The result is `target/aarch64-unknown-linux-gnu/release/spore`. Builds for the s
 
 ## Optional dependencies
 
-Hello World and the [messaging example](guides/producer-consumer.md) need only the binary. Install FFmpeg for video workloads, a compatible ONNX Runtime library for local inference, or SoapySDR and a device driver for a live radio source. Spore selects the ONNX provider when it opens the model. For CUDA, set `provider = "cuda"` and supply a [GPU-enabled library](../examples/project/inference/README.md#запуск-на-nvidia).
+Hello World and the [messaging example](guides/producer-consumer.md) need only the binary. Install FFmpeg for video workloads, a compatible [ONNX Runtime library](modules/inference/onnx.md#runtime-library) for local inference, or SoapySDR and a device driver for a live radio source. Spore selects the ONNX provider when it opens the model. For CUDA, set `provider = "cuda"` and supply a GPU-enabled runtime library.
 
 ## Development and releases
 

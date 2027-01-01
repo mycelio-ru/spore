@@ -1,0 +1,7 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "Spore",
+  "description": "Spore is a Rust runtime for JavaScript modules with TOML configuration, message channels, AI agents and media processing.",
+  "folders": ["docs"],
+  "excludeFolders": ["docs/ai", "docs/d2", "docs/asset"]
+}

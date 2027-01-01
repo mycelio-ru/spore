@@ -1,0 +1,20 @@
+[logging]
+level = "info"
+
+[runtime]
+module_dir = "./src"
+
+[[module]]
+name = "api"
+entrypoint = "main.js"
+
+[[http-server]]
+id = "local"
+listen = "127.0.0.1:8080"
+module = "api"
+
+[[http-server.endpoint]]
+method = "POST"
+path = "/echo/{label}"
+handler = "echo"
+max_request_size = "4KiB"
