@@ -5,6 +5,7 @@ Start by checking the application in the foreground. Keep the same configuration
 | Question | Start here |
 |---|---|
 | How do I run Spore unattended and stop it cleanly? | [Deployment](deployment.md) |
+| How do I prepare, publish and verify a Spore release? | [Releases](releases.md) |
 | Which run failed and will it retry? | [Logging](logging.md) |
 | Is the service still doing useful work? | [Monitoring](monitoring.md) |
 | Why does a running process return no results? | [Troubleshooting](troubleshooting.md) |

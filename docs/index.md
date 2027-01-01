@@ -56,6 +56,7 @@ To pass work between instances, declare a channel and let one instance send a me
 | Try a working project | [Guides](guides/index.md) |
 | Choose queue sizes, permissions or retry policies | [Design recommendations](best-practices/index.md) |
 | Deploy, monitor or troubleshoot a service | [Operations](operations/index.md) |
+| Find versioned documentation or publish a release | [Releases](operations/releases.md) |
 | Check what a term means | [Glossary](glossary.md) |
 
 These pages track `main`.

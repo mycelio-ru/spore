@@ -21,4 +21,4 @@ Spore is designed for robotics, industrial automation, intelligent video analyti
 - [Design an application](docs/best-practices/index.md) or [deploy and monitor a service](docs/operations/index.md).
 - [Browse the example projects](examples/README.md) or [build Spore from source](docs/installation.md#build-from-source).
 
-Documentation tracks `main`. Check the [changelog](CHANGELOG.md) for unreleased changes. See [GitHub Releases](https://github.com/mycelio-ru/spore/releases) for versioned binaries and the rolling `latest` build.
+Documentation tracks `main`. See the [changelog](CHANGELOG.md) for release history and [GitHub Releases](https://github.com/mycelio-ru/spore/releases) for versioned binaries and the rolling `latest` build.

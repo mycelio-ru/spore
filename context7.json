@@ -3,5 +3,6 @@
   "projectTitle": "Spore",
   "description": "Spore is a Rust runtime for JavaScript modules with TOML configuration, message channels, AI agents and media processing.",
   "folders": ["docs"],
-  "excludeFolders": ["docs/ai", "docs/d2", "docs/asset"]
+  "excludeFolders": ["docs/ai", "docs/d2", "docs/asset"],
+  "previousVersions": [{ "tag": "v0.1.0" }]
 }

@@ -80,7 +80,12 @@ jobs:
         run: |
           target=$(rustc --print host-tuple)
           release="target/$target/release"
-          "$release/spore" --version
+          version=$("$release/spore" --version)
+          echo "$version"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag && "$version" != "spore ${GITHUB_REF_NAME#v}" ]]; then
+            echo "::error::Release tag $GITHUB_REF_NAME does not match $version"
+            exit 1
+          fi
           archive="spore-$target.tar.gz"
           mkdir -p dist
           tar -czf "dist/$archive" -C "$release" spore

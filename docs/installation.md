@@ -29,7 +29,7 @@ These docs track `main`. Use the rolling build to follow recent changes or pass 
 curl -fsSL https://raw.githubusercontent.com/mycelio-ru/spore/main/hack/install.sh | sh -s -- latest
 ```
 
-From a checkout, choose one of these alternatives. Replace `v0.1.0` with an available tag. You need write access to the selected directory.
+From a checkout, choose one of these alternatives. Use a [release tag](operations/releases.md#choose-a-version) to pin the version. You need write access to the selected directory.
 
 ```sh
 ./hack/install.sh v0.1.0
@@ -86,4 +86,4 @@ In Zed, open the workspace root and use `task: spawn` to select [Spore: Build or
 | Push a tag starting with `v` | Publish a separate versioned release and leave `latest` unchanged. |
 | [Run the workflow manually](https://github.com/mycelio-ru/spore/actions/workflows/build.yml) | Build all targets without publishing a release. |
 
-The workflow runs `spore --version` on each target and verifies the checksums of the four `spore-<target>.tar.gz` archives before release. Tag the commit with the corresponding version in `Cargo.toml`. Publishing an existing version tag again fails. The rolling release requires permission to update both the release and the tag.
+For version checks, tagging, archive verification and recovery from a failed build, see the [release process](operations/releases.md).
