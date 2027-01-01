@@ -1,0 +1,33 @@
+[logging]
+level = "info"
+
+[runtime]
+module_dir = "./src"
+
+[[signal-device]]
+id = "recording"
+backend = "sigmf"
+
+[signal-device.options]
+path = "./asset/burst.sigmf-meta"
+block_frames = 4
+
+[[channel]]
+id = "iq"
+type = "signal"
+capacity = 1
+publish = true
+
+[[signal-graph]]
+id = "replay"
+
+[signal-graph.ports]
+"signal-device.recording.iq_out" = "iq"
+
+[[module]]
+name = "detect"
+entrypoint = "main.js"
+
+[[instance]]
+id = "analysis"
+module = "detect"

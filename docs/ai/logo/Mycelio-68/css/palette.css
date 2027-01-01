@@ -1,0 +1,16 @@
+:root {
+  --warning-icon: #B56700;
+  --primary: #C96240;
+  --secondary: #8271BB;
+  --success: #23916A;
+  --info: #3987CC;
+  --warning: #EB9800;
+  --error: #D34661;
+  --disabled: #85858C;
+}
+:root, [data-theme="light"] {
+  --surface: #FAF9F5;
+}
+[data-theme="dark"] {
+  --surface: #171A20;
+}

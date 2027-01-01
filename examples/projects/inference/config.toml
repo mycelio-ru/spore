@@ -1,0 +1,19 @@
+[logging]
+level = "info"
+
+[runtime]
+module_dir = "./src"
+
+[[model]]
+id = "double"
+engine = "onnxruntime"
+path = "./asset/double.onnx"
+provider = "cpu"
+
+[[module]]
+name = "predict"
+entrypoint = "main.js"
+
+[[instance]]
+id = "demo"
+module = "predict"

@@ -1,0 +1,30 @@
+@import "./fonts.css";
+@import "./palette.css";
+
+:root, [data-theme="light"] {
+  --ink: #171A20;
+  --accent: #9B3C21;
+  --muted: #595A5D;
+  --rule: #D8D5CF;
+}
+[data-theme="dark"] {
+  --ink: #FAF9F5;
+  --accent: #FF986F;
+  --muted: #C0C3CB;
+  --rule: #41444A;
+}
+.mycelio {
+  background: var(--surface);
+  color: var(--ink);
+  font: 400 16px/24px Nunito, sans-serif;
+  font-synthesis: none;
+}
+.mycelio h1 { font: 800 48px/52px Nunito, sans-serif; letter-spacing: -1.35px; }
+.mycelio h2 { font: 700 29px/35px Nunito, sans-serif; letter-spacing: -.6px; }
+.mycelio h3 { font: 700 20px/26px Nunito, sans-serif; }
+.mycelio .lead { font: 500 21px/29px Nunito, sans-serif; color: var(--accent); }
+.mycelio p + p { margin-top: 11px; }
+.mycelio strong { font-weight: 700; }
+.mycelio blockquote { font: italic 400 22px/29px Nunito, sans-serif; color: var(--accent); border-left: 3px solid; padding-left: 17px; }
+.mycelio figcaption { font: 600 13px/18px Nunito, sans-serif; color: var(--muted); }
+.mycelio li::marker { font-weight: 700; color: var(--accent); }

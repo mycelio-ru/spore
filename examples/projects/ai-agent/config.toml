@@ -1,0 +1,61 @@
+[logging]
+level = "info"
+
+[runtime]
+module_dir = "./src"
+
+[access]
+mode = "strict"
+
+[[model]]
+id = "assistant"
+engine = "openai-chat"
+base_url = "http://127.0.0.1:8001/v1/"
+model = "Qwen"
+
+[[module]]
+name = "inventory"
+entrypoint = "inventory.js"
+
+[module.js]
+capabilities = []
+
+[[tool]]
+id = "check_stock"
+description = "Return the quantity in stock for the given SKU."
+module = "inventory"
+handler = "checkStock"
+input_schema = "asset/check_stock.json"
+
+[[agent]]
+id = "clerk"
+model = "assistant"
+instruction = "Use check_stock once for the requested SKU. Reply with the count only."
+tools = ["check_stock"]
+
+[[agent.access.model]]
+id = "assistant"
+actions = ["run"]
+
+[[agent.access.tool]]
+id = "check_stock"
+actions = ["view", "call"]
+
+[[module]]
+name = "app"
+entrypoint = "main.js"
+
+[module.js]
+capabilities = ["agent", "console"]
+
+[[instance]]
+id = "shop"
+module = "app"
+
+[[instance.access.agent]]
+id = "clerk"
+actions = ["view", "run"]
+
+[[instance.access.tool]]
+id = "check_stock"
+actions = ["view", "call"]
