@@ -16,7 +16,36 @@ Spore runs JavaScript modules in isolation, processes streaming data, and connec
 
 Spore is designed for robotics, industrial automation, intelligent video analytics, and multi-agent applications.
 
-**[Install Spore](docs/installation.md)** · **[Run Hello World](docs/getting-started.md)** · **[Read the documentation](docs/index.md)**
+**[Documentation](docs/index.md)** · **[Guides](docs/guides/index.md)** · **[Module reference](docs/modules/index.md)**
+
+## Install Spore
+
+On Linux and macOS, run these commands to install the latest stable release in `$HOME/.local/bin` without `sudo`. You need `curl`, `tar`, `jq`, and either `sha256sum` or `shasum`.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mycelio-ru/spore/main/hack/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+spore --version
+```
+
+See the [installation guide](docs/installation.md) for system requirements, version selection and building from source.
+
+## Run Hello World
+
+The [Hello World project](examples/projects/hello-world/) sets `recipient = "World"` in [config.toml](examples/projects/hello-world/config.toml). The [JavaScript module](examples/projects/hello-world/src/main.js) reads that value from the running instance.
+
+```js
+const recipient = Instance.getVar("recipient");
+console.log(`Hello, ${recipient}!`);
+```
+
+From the repository root, run the example.
+
+```sh
+spore serve --config examples/projects/hello-world/config.toml
+```
+
+Look for `Hello, World!` and `Instance completed` in the logs. Press **Ctrl+C** to stop the server. You can also [create the project from scratch](docs/getting-started.md).
 
 ## Explore the project
 
