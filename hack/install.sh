@@ -13,7 +13,7 @@ download() {
 [ "$#" -le 1 ] || die 'Usage: install.sh [VERSION|latest]'
 tag=${1:-}
 case "$tag" in
-    ''|latest) ;;
+    ''|latest) tag= ;;
     *[!a-zA-Z0-9._-]*) die "Invalid version: $tag" ;;
     [0-9]*) tag=v$tag ;;
     v[0-9]*) ;;
@@ -50,7 +50,6 @@ if [ -z "$tag" ]; then
         [ "$count" -eq 100 ] || break
         page=$((page + 1))
     done
-    # GitHub marks the rolling main build as latest, even after a stable release.
     tag=$(jq -sr --arg archive "$archive" '
         add | map(select(
             (.draft or .prerelease | not) and
@@ -58,8 +57,9 @@ if [ -z "$tag" ]; then
             any(.assets[]; .name == $archive) and
             any(.assets[]; .name == ($archive + ".sha256"))
         ) | .tag_name)
-        | max_by(.[1:] | split(".") | map(tonumber)) // "latest"
+        | max_by(.[1:] | split(".") | map(tonumber)) // empty
     ' "$tmp"/releases-*.json)
+    [ -n "$tag" ] || die "No stable release with an archive and checksum for $arch-$target"
 fi
 
 echo "Downloading $archive ($tag)"

@@ -11,7 +11,7 @@ curl -fsSL https://raw.githubusercontent.com/mycelio-ru/spore/main/hack/install.
 "$HOME/.local/bin/spore" --version
 ```
 
-By default the installer selects the highest stable `vX.Y.Z` with an archive and checksum for your platform. If no such release exists, it uses the rolling `latest` build. It verifies the archive against the published SHA-256 checksum before installing `spore` in `$HOME/.local/bin`. It never requests `sudo` or edits shell profiles.
+By default the installer selects the highest stable `vX.Y.Z` with an archive and checksum for your platform. If no such release exists, it exits with an error and leaves any existing installation intact. It verifies the archive against the published SHA-256 checksum before installing `spore` in `$HOME/.local/bin`. It never requests `sudo` or edits shell profiles.
 
 If your shell cannot find `spore`, run the following command and add it to your shell profile for future sessions.
 
@@ -23,17 +23,17 @@ Verify with `spore --version`. Then [run Hello World](getting-started.md).
 
 ## Choose a version or directory
 
-These docs track `main`. Use the rolling build to follow recent changes or pass a published version tag to reproduce a deployment. An explicit tag skips automatic selection and does not require `jq`.
+These docs track `main`. Pass a published version tag to reproduce a deployment. An explicit version skips automatic selection and does not require `jq`. To try unreleased changes, [build from source](#build-from-source).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mycelio-ru/spore/main/hack/install.sh | sh -s -- latest
+curl -fsSL https://raw.githubusercontent.com/mycelio-ru/spore/main/hack/install.sh | sh -s -- v0.1.0
 ```
 
 From a checkout, choose one of these alternatives. Use a [release tag](operations/releases.md#choose-a-version) to pin the version. You need write access to the selected directory.
 
 ```sh
 ./hack/install.sh v0.1.0
-SPORE_INSTALL_DIR="$HOME/bin" ./hack/install.sh latest
+SPORE_INSTALL_DIR="$HOME/bin" ./hack/install.sh
 ```
 
 Running the installer again replaces the binary at that path. Restart running services to use the new binary.
@@ -82,8 +82,8 @@ In Zed, open the workspace root and use `task: spawn` to select [Spore: Build or
 | Event | Build workflow |
 |---|---|
 | Push to any branch | Run workspace tests on Linux x86-64. |
-| Merge a pull request into `main` | After tests pass, build all four targets. Update the rolling release and its tag if the commit is still the tip of `main`. |
-| Push a tag starting with `v` | Publish a separate versioned release and leave `latest` unchanged. |
+| Merge a pull request into `main` | After tests pass, build all four targets and upload the archives as Actions artifacts. |
+| Push a tag starting with `v` | Build all four targets and publish a versioned release after verifying the binary versions and checksums. |
 | [Run the workflow manually](https://github.com/mycelio-ru/spore/actions/workflows/build.yml) | Build all targets without publishing a release. |
 
 For version checks, tagging, archive verification and recovery from a failed build, see the [release process](operations/releases.md).

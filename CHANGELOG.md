@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Only version tags publish GitHub releases. Merges into `main` still produce build artifacts in Actions.
+- The installer selects the highest compatible stable version by default and reports an error if none is available.
+
 ## [0.1.0](https://github.com/mycelio-ru/spore/releases/tag/v0.1.0) — 2027-01-01
 
 The first versioned Spore release includes binaries for Linux and macOS on x86-64 and ARM64.

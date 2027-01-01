@@ -7,17 +7,16 @@ Spore versions the runtime, examples and documentation together. A release tag i
 | Reference | What you get |
 |---|---|
 | `vX.Y.Z` | A fixed release. Use the same tag for the binary, examples and documentation. |
-| `latest` | A rolling build updated by eligible pull request merges into `main`. Its target can change. |
 | `main` | Current source and documentation, which can be ahead of published binaries. |
 
-The [installer](../installation.md) selects the highest stable version with an archive and checksum for your platform. It falls back to `latest` if none qualifies. GitHub's **Latest** label points to the rolling build. To reproduce a deployment, specify the tag explicitly.
+The [installer](../installation.md) selects the highest stable version with an archive and checksum for your platform. The optional argument `latest` requests the same automatic selection. Both forms require `jq` and fail if no stable version qualifies. To reproduce a deployment, specify the version explicitly.
 
 ```sh
 ./hack/install.sh v0.1.0
 "$HOME/.local/bin/spore" --version
 ```
 
-Expect `spore 0.1.0`. If you set `SPORE_INSTALL_DIR`, run the binary in that directory. For a rolling build, record the commit from the release notes as well. Several builds can report the same Cargo version.
+Expect `spore 0.1.0`. If you set `SPORE_INSTALL_DIR`, run the binary in that directory. For an unreleased build from GitHub Actions, record the commit as well. Several builds can report the same Cargo version.
 
 ## Prepare a release
 
@@ -50,7 +49,7 @@ git tag -a "$tag" origin/main -m "Spore $tag" &&
     git push origin "refs/tags/$tag"
 ```
 
-The [build workflow](../../.github/workflows/build.yml) runs `spore --version` on Linux and macOS for both x86-64 and ARM64. On a tag push, a mismatch between the binary version and tag fails packaging. After all four builds succeed, the release job verifies the SHA-256 files, generates release notes and publishes four archives and four checksums. The versioned release leaves `latest` unchanged.
+The [build workflow](../../.github/workflows/build.yml) runs `spore --version` on Linux and macOS for both x86-64 and ARM64. On a tag push, a mismatch between the binary version and tag fails packaging. After all four builds succeed, the release job verifies the SHA-256 files, generates release notes and publishes four archives and four checksums. Merges into `main` produce Actions artifacts without creating a tag or release.
 
 ## Verify the release
 

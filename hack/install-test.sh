@@ -45,13 +45,16 @@ cmp "$tmp/spore" "$HOME/.local/bin/spore"
 grep -Fxq "export PATH=\"$HOME/.local/bin:\$PATH\"" "$tmp/log"
 export SPORE_INSTALL_DIR="$tmp/local bin"
 export PATH="$SPORE_INSTALL_DIR:$PATH"
-echo '[]' > "$tmp/releases"
-want=latest ./install.sh > "$tmp/log"
+want=v1.10.0 ./install.sh latest > "$tmp/log"
 if grep -q 'export PATH=' "$tmp/log"; then exit 1; fi
 test -x "$SPORE_INSTALL_DIR/spore"
+echo '[]' > "$tmp/releases"
+if ./install.sh 2>"$tmp/error"; then exit 1; fi
+grep -q 'No stable release' "$tmp/error"
+cmp "$tmp/spore" "$SPORE_INSTALL_DIR/spore"
 want=v1.9.0 ./install.sh 1.9.0
 echo corrupt > "$tmp/archive"
-if want=latest ./install.sh latest 2>"$tmp/error"; then exit 1; fi
+if want=v1.9.0 ./install.sh v1.9.0 2>"$tmp/error"; then exit 1; fi
 grep -q 'SHA-256 mismatch' "$tmp/error"
 cmp "$tmp/spore" "$SPORE_INSTALL_DIR/spore"
 test -z "$(ls -A "$TMPDIR")"
