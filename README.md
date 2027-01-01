@@ -5,6 +5,11 @@
 
 # Spore
 
+[![Latest release](https://img.shields.io/github/v/release/mycelio-ru/spore)](https://github.com/mycelio-ru/spore/releases/latest)
+[![CI on main](https://img.shields.io/github/actions/workflow/status/mycelio-ru/spore/build.yml?branch=main&label=CI)](https://github.com/mycelio-ru/spore/actions/workflows/build.yml?query=branch%3Amain)
+[![License](https://img.shields.io/github/license/mycelio-ru/spore)](LICENSE)
+[![Context7 documentation](https://img.shields.io/badge/docs-Context7-0284c7)](https://context7.com/mycelio-ru/spore)
+
 Spore is a runtime for building autonomous applications and AI agents, with a focus on edge AI.
 
 Spore runs JavaScript modules in isolation, processes streaming data, and connects applications to local and cloud-based AI models, hardware, and external services. You build application logic from independent components that communicate with one another. Spore’s native Rust core handles resource-intensive operations.
